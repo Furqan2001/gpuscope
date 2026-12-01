@@ -1,0 +1,38 @@
+"""Load the per-rank JSONL logs written by ``gpuscope.attach``."""
+
+from __future__ import annotations
+
+import json
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+@dataclass
+class RankLog:
+    rank: int
+    meta: list[dict] = field(default_factory=list)  # one per (re)start
+    steps: list[dict] = field(default_factory=list)
+    gpu: list[dict] = field(default_factory=list)
+
+
+def load_run(log_dir: str | Path) -> dict[int, RankLog]:
+    """Parse every ``rank*.jsonl`` under ``log_dir``, keyed by rank.
+
+    A truncated final line (rank killed mid-write) is skipped, not fatal.
+    """
+    ranks: dict[int, RankLog] = {}
+    files = sorted(Path(log_dir).glob("rank*.jsonl"))
+    if not files:
+        raise FileNotFoundError(f"no rank*.jsonl files in {log_dir}")
+    for path in files:
+        by_type = defaultdict(list)
+        for line in path.read_text().splitlines():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            by_type[record.get("type")].append(record)
+        rank = int(path.stem.removeprefix("rank"))
+        ranks[rank] = RankLog(rank, by_type["meta"], by_type["step"], by_type["gpu"])
+    return dict(sorted(ranks.items()))
