@@ -6,14 +6,22 @@
     # 2 GPUs (nccl) - e.g. Kaggle T4 x2
     torchrun --standalone --nproc_per_node=2 examples/train_gpt.py --model small --amp
 
+    # Crash rank 1 at step 30; torchrun restarts the job, which resumes
+    # from the last checkpoint
+    GPUSCOPE_FAULT="crash:rank=1:step=30" torchrun --standalone --max-restarts=2 \
+        --nproc_per_node=2 examples/train_gpt.py --steps 60 --ckpt-every 10
+
     gpuscope summarize runs/demo
 """
 
 from __future__ import annotations
 
 import argparse
+import itertools
 import os
 import time
+from datetime import timedelta
+from pathlib import Path
 
 import torch
 import torch.distributed as dist
@@ -37,10 +45,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--log-dir", default="runs/demo")
     p.add_argument("--log-every", type=int, default=10)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--ckpt-every", type=int, default=0, help="checkpoint every N steps (0 = off)")
+    p.add_argument("--timeout", type=float, default=300, help="seconds before a stuck collective errors out")
     return p.parse_args()
 
 
-def setup(device_arg: str) -> tuple[torch.device, bool]:
+def setup(device_arg: str, timeout: float) -> tuple[torch.device, bool]:
     use_cuda = torch.cuda.is_available() if device_arg == "auto" else device_arg == "cuda"
     distributed = "WORLD_SIZE" in os.environ
     local_rank = int(os.environ.get("LOCAL_RANK", 0))
@@ -53,13 +63,17 @@ def setup(device_arg: str) -> tuple[torch.device, bool]:
         world = int(os.environ.get("WORLD_SIZE", 1))
         torch.set_num_threads(max(1, (os.cpu_count() or 1) // world))
     if distributed:
-        dist.init_process_group(backend="nccl" if use_cuda else "gloo", device_id=device if use_cuda else None)
+        gpuscope.init_distributed(
+            backend="nccl" if use_cuda else "gloo",
+            timeout=timedelta(seconds=timeout),
+            device_id=device if use_cuda else None,
+        )
     return device, distributed
 
 
 def main() -> None:
     args = parse_args()
-    device, distributed = setup(args.device)
+    device, distributed = setup(args.device, args.timeout)
     rank = dist.get_rank() if distributed else 0
     world = dist.get_world_size() if distributed else 1
     torch.manual_seed(args.seed)  # identical initial weights on every rank
@@ -85,11 +99,23 @@ def main() -> None:
     )
 
     scope = gpuscope.attach(model, optimizer, log_dir=args.log_dir)
-    step, epoch, t0 = 0, 0, time.perf_counter()
+    ckpt = gpuscope.Checkpointer(
+        Path(args.log_dir) / "ckpt", every=args.ckpt_every, scope=scope,
+        model=model, optimizer=optimizer, scaler=scaler,
+    )
+    step = start_step = ckpt.load()
+    if step:
+        scope.resume_from(step)
+        if rank == 0:
+            print(f"resumed from checkpoint at step {step}")
+
+    t0 = time.perf_counter()
     while step < args.steps:
+        epoch, offset = divmod(step, len(loader))
         if sampler is not None:
             sampler.set_epoch(epoch)
-        for x, y in scope.track(loader):
+        # Skip batches this epoch already trained on before the checkpoint.
+        for x, y in scope.track(itertools.islice(loader, offset, None)):
             x = x.to(device, non_blocking=True)
             y = y.to(device, non_blocking=True)
             with torch.autocast(device.type, dtype=torch.float16, enabled=use_amp):
@@ -101,12 +127,12 @@ def main() -> None:
             scope.log(loss=loss.detach())
 
             step += 1
+            ckpt.maybe_save(step)
             if rank == 0 and (step % args.log_every == 0 or step == args.steps):
-                rate = step / (time.perf_counter() - t0)
+                rate = (step - start_step) / (time.perf_counter() - t0)
                 print(f"step {step:>5}/{args.steps}  loss {loss.item():.4f}  {rate:.1f} steps/s")
             if step >= args.steps:
                 break
-        epoch += 1
 
     scope.close()
     if distributed:

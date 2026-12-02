@@ -14,6 +14,7 @@ class RankLog:
     meta: list[dict] = field(default_factory=list)  # one per (re)start
     steps: list[dict] = field(default_factory=list)
     gpu: list[dict] = field(default_factory=list)
+    events: list[dict] = field(default_factory=list)
 
 
 def load_run(log_dir: str | Path) -> dict[int, RankLog]:
@@ -34,5 +35,5 @@ def load_run(log_dir: str | Path) -> dict[int, RankLog]:
                 continue
             by_type[record.get("type")].append(record)
         rank = int(path.stem.removeprefix("rank"))
-        ranks[rank] = RankLog(rank, by_type["meta"], by_type["step"], by_type["gpu"])
+        ranks[rank] = RankLog(rank, by_type["meta"], by_type["step"], by_type["gpu"], by_type["event"])
     return dict(sorted(ranks.items()))

@@ -20,6 +20,8 @@ from typing import Any, Iterable, Iterator, TypeVar
 import torch
 
 from .dist import RankInfo
+from .faults import Fault, FaultInjector
+from .faults import from_env as faults_from_env
 from .telemetry.clock import (
     DATA_READY,
     DATA_REQUEST,
@@ -42,6 +44,7 @@ class Scope:
         optimizer: torch.optim.Optimizer,
         log_dir: str | Path,
         gpu_sample_interval: float = 1.0,
+        faults: list[Fault] | None = None,
     ):
         self.info = RankInfo.detect()
         self.device = _model_device(model)
@@ -49,8 +52,13 @@ class Scope:
 
         self._writer = JsonlWriter(Path(log_dir) / f"rank{self.info.rank}.jsonl")
         self._clock = StepClock(use_cuda=use_cuda)
+        self._faults = FaultInjector(
+            list(faults or []) + faults_from_env(),
+            rank=self.info.rank, attempt=self.info.restart_count,
+            device=self.device, log_dir=log_dir,
+        )
         self._hooks = [
-            model.register_forward_pre_hook(lambda *_: self._clock.mark(FWD_START)),
+            model.register_forward_pre_hook(lambda *_: self._on_forward_start()),
             model.register_forward_hook(lambda *_: self._clock.mark(FWD_END)),
             optimizer.register_step_pre_hook(lambda *_: self._clock.mark(OPT_START)),
             optimizer.register_step_post_hook(lambda *_: self._on_step_end()),
@@ -80,7 +88,7 @@ class Scope:
 
     def track(self, iterable: Iterable[T]) -> Iterator[T]:
         """Yield from ``iterable`` while timing how long each batch takes."""
-        self._clock.mark(DATA_REQUEST)
+        self._on_data_request()
         iterator = iter(iterable)  # may spawn DataLoader workers: count it as data
         while True:
             try:
@@ -89,7 +97,7 @@ class Scope:
                 return
             self._clock.mark(DATA_READY)
             yield batch
-            self._clock.mark(DATA_REQUEST)
+            self._on_data_request()
 
     def log(self, **metrics: Any) -> None:
         """Attach scalars (e.g. loss) to the current step's record.
@@ -98,6 +106,25 @@ class Scope:
         after its GPU work has finished, so logging never forces a sync.
         """
         self._clock.log(metrics)
+
+    def resume_from(self, step: int) -> None:
+        """Number subsequent step records from ``step`` (e.g. after loading a
+        checkpoint), so logs from a restarted job line up with the original."""
+        self._clock.step = step
+        self.event("resume", step=step)
+
+    def event(self, name: str, **fields: Any) -> None:
+        """Record a one-off event (checkpoint saved, job resumed, ...)."""
+        self._writer.write(
+            {
+                "type": "event",
+                "event": name,
+                "rank": self.info.rank,
+                "attempt": self.info.restart_count,
+                "ts": round(time.time(), 6),
+                **fields,
+            }
+        )
 
     def close(self) -> None:
         if self._closed:
@@ -116,13 +143,23 @@ class Scope:
     def __exit__(self, *exc) -> None:
         self.close()
 
+    def _on_data_request(self) -> None:
+        self._clock.mark(DATA_REQUEST)
+        self._faults.before_data(self._clock.step)
+
+    def _on_forward_start(self) -> None:
+        self._clock.mark(FWD_START)
+        self._faults.before_forward(self._clock.step)
+
     def _on_step_end(self) -> None:
         self._clock.mark(OPT_END)
         self._write_steps(self._clock.end_step())
 
     def _write_steps(self, records: list[dict[str, Any]]) -> None:
         for record in records:
-            self._writer.write({"type": "step", "rank": self.info.rank, **record})
+            self._writer.write(
+                {"type": "step", "rank": self.info.rank, "attempt": self.info.restart_count, **record}
+            )
 
 
 def attach(
@@ -130,9 +167,13 @@ def attach(
     optimizer: torch.optim.Optimizer,
     log_dir: str | Path = "runs/gpuscope",
     gpu_sample_interval: float = 1.0,
+    faults: list[Fault] | None = None,
 ) -> Scope:
-    """Start recording per-step and per-GPU telemetry for this rank."""
-    return Scope(model, optimizer, log_dir, gpu_sample_interval)
+    """Start recording per-step and per-GPU telemetry for this rank.
+
+    ``faults`` (plus any in ``$GPUSCOPE_FAULT``) are injected for testing.
+    """
+    return Scope(model, optimizer, log_dir, gpu_sample_interval, faults)
 
 
 def _model_device(model: torch.nn.Module) -> torch.device:

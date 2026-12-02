@@ -49,6 +49,32 @@ def summarize(log_dir: str, warmup: int) -> None:
             )
         print("\nGPU columns cover the summarized steps only (util/power/clock mean, mem/temp max)")
 
+    _print_lifecycle(run)
+
+
+def _print_lifecycle(run) -> None:
+    """Restarts and checkpoints, as seen by the lowest rank."""
+    log = next(iter(run.values()))
+    saves = [e for e in log.events if e["event"] == "checkpoint_save"]
+    if len(log.meta) < 2 and not saves:
+        return
+    t0 = log.meta[0]["ts"]
+    print(f"\nattempts (rank {log.rank})")
+    for meta in log.meta:
+        attempt = meta["restart_count"]
+        steps = [s["step"] for s in log.steps if s.get("attempt") == attempt]
+        span = f"steps {steps[0]}-{steps[-1]}" if steps else "no steps"
+        line = f"  #{attempt}  {span:<16} started +{meta['ts'] - t0:.1f}s"
+        load = next(
+            (e for e in log.events if e["event"] == "checkpoint_load" and e["attempt"] == attempt), None
+        )
+        if load:
+            line += f"  resumed from step {load['step']} (load {load['duration'] * 1000:.0f} ms)"
+        print(line)
+    if saves:
+        ms = median(e["duration"] for e in saves) * 1000
+        print(f"checkpoints: {len(saves)} saved, median {ms:.0f} ms, {saves[-1]['bytes'] / 2**20:.1f} MB each")
+
 
 def _during(samples: list[dict], steps: list[dict]) -> list[dict]:
     """GPU samples taken while ``steps`` were running, excluding startup and
