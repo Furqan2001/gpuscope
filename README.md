@@ -2,9 +2,9 @@
 
 Telemetry and fault diagnosis for PyTorch distributed (DDP) training.
 
-> **Status: early development.** Per-rank telemetry, fault injection and
-> checkpoint recovery work and are tested on CPU (gloo, 2-4 ranks).
-> Telemetry is validated on 2x T4 (NCCL, NVML). Automated diagnosis is next.
+> **Status: early development.** Telemetry, fault injection, recovery and
+> automated diagnosis work and are tested on CPU (gloo, 2-8 ranks).
+> Telemetry is validated on 2x T4 (NCCL, NVML); diagnosis on GPUs is next.
 
 ## What it records
 
@@ -87,6 +87,66 @@ store outlives restarts, and without this a relaunched rank intermittently
 read the dead attempt's connection keys and stalled until its timeout
 (several times across a few dozen local runs; 0 of 15 with the fix).
 
+## Diagnosis
+
+`gpuscope diagnose <log_dir>` reads only the telemetry and reports what went
+wrong, on which rank, and why (`--json` for machine-readable output):
+
+```
+[CRITICAL] rank 1 died abruptly  (step 25, attempt 0)
+    cause: killed
+    - rank 1 left no exit record (SIGKILL, OOM kill, or segfault); last seen after logging step 23
+    - peers were waiting for it in the all-reduce of step 25
+    - rank 0: stopped by SIGTERM in backward at step 25
+    - recovered: restarted after 1.4 s, training again after 1.4 s, resumed from step 20 (5 steps redone)
+
+[WARNING ] rank 2 is a straggler  (steps 15-44)
+    cause: data (data loading)
+    - rank 2 reaches the gradient all-reduce 6.7 ms/step after the earliest rank
+    - peers wait in all-reduce for it, slowing every step by 19% (16.9 ms/step vs ~14.3 ms healthy)
+    - its data phase takes 6.6 ms/step vs 0.3 ms on peers (94% of the lag)
+```
+
+| Finding | How it is detected |
+|---|---|
+| **straggler** | Ranks that arrive early at the gradient all-reduce wait inside it, which lands in their `backward` phase. *Lateness* = max backward across ranks minus a rank's own backward, smoothed over 5 steps; a rank whose lateness exceeds 10% of the step is a straggler. The phase holding its extra time names the cause (data, compute, host). |
+| **input_bound** | Every rank spends >20% of the step waiting for data: a pipeline problem rather than one bad rank. |
+| **crash** | Each rank leaves an exit record (exception, or SIGTERM from torchrun with the step and phase it was in) unless it was killed outright. A non-communication exception, or a rank that left *no* record while its peers did, is the culprit. |
+| **hang** | Everyone was stopped, but one rank was stuck *outside* the all-reduce (its peers were blocked inside it). Heartbeats record where each rank is once a second, even when stuck. |
+| **throttling** | Thermal/hardware slowdown reasons from NVML, or an SM clock >10% below peers. Power capping alone is reported as informational, since power-limited GPUs like the T4 sit at their cap under any load. |
+| **underutilized** | Mean GPU utilization <60%, attributed to waiting for a straggler, data starvation, or too little work per step. |
+
+### Accuracy (CPU, 40 randomized runs)
+
+`make campaign` runs randomized faults on 2-4 CPU ranks and scores the
+diagnosis against `ground_truth.jsonl`:
+
+| fault | injected | detected | right cause | median onset error |
+|---|---|---|---|---|
+| crash (SIGKILL) | 2 | 2 | 2/2 | - |
+| crash (exception) | 3 | 3 | 3/3 | - |
+| hang | 1 | 1 | 1/1 | - |
+| straggler (compute) | 10 | 10 | 10/10 | 0 steps |
+| straggler (data) | 16 | 15 | 15/15 | 0 steps |
+
+0 false positives across all 40 runs (8 of them fault-free). The one miss
+was a 0.5 ms delay on an ~8 ms step (~6%), under the 10% threshold. Median
+recovery: restart 1.9 s after the failure; hangs surface 4.0 s after the
+stall (the configured collective timeout). These are CPU results with small
+samples for crashes and hangs; GPU results are pending.
+
+### Known limits
+
+- A rank slowed **only** in backward compute is invisible to phase timing:
+  its peers' all-reduce wait also lands in backward, so all ranks record the
+  same backward time. A genuinely slow GPU also slows forward, which is
+  caught (and the throttling detector flags its clock), but timing each
+  all-reduce bucket would close the gap.
+- Stragglers below ~10% slowdown are deliberately not reported, and episodes
+  near the threshold can be reported in pieces.
+- A killed rank's final step record is lost (records are written one step
+  late so metrics logged after `optimizer.step()` attach to the right step).
+
 ## Quickstart (CPU, no GPU needed)
 
 ```bash
@@ -95,6 +155,7 @@ pip install -e ".[dev]"
 make test
 make demo NPROC=4          # 4-rank DDP on CPU, then prints a summary
 make demo-crash NPROC=2    # crash a rank, recover from checkpoint
+make campaign              # 40 randomized faults, then accuracy tables
 ```
 
 ## On GPUs (e.g. Kaggle T4 x2)
@@ -103,6 +164,7 @@ make demo-crash NPROC=2    # crash a rank, recover from checkpoint
 pip install -e ".[gpu]"
 torchrun --standalone --nproc_per_node=2 examples/train_gpt.py --model small --amp
 gpuscope summarize runs/demo
+gpuscope diagnose runs/demo
 ```
 
 ## Layout
@@ -115,18 +177,21 @@ gpuscope/
     clock.py        marker-based phase timing (wall + CUDA events)
     nvml.py         background GPU counter sampler
     writer.py       crash-safe JSONL writer
+    lifecycle.py    heartbeats and exit records (exception / SIGTERM)
   faults/           opt-in crash / hang / straggler injection + ground truth
   recovery/         atomic checkpointing and resume
+  diagnose/         stragglers, input-bound, GPU health, crash/hang analysis
   logs.py           log loader
-  cli.py            gpuscope summarize
+  cli.py            gpuscope summarize / diagnose
 examples/           small GPT + synthetic data + DDP training script
-tests/              unit tests and multi-process gloo tests
+experiments/        fault campaign runner and scorer
+tests/              unit, synthetic-log, multi-process and end-to-end tests
 ```
 
 ## Roadmap
 
 1. ~~Per-rank telemetry~~
 2. ~~Fault injection (crash, hang, straggler) and checkpoint-based recovery~~
-3. `gpuscope diagnose`: straggler / throttling / underutilization detection with root-cause attribution
+3. ~~`gpuscope diagnose`: straggler / throttling / underutilization / crash / hang detection with root-cause attribution~~
 4. HTML report
 5. Experiments on 2x T4: scaling, AllReduce bandwidth, detector accuracy, checkpoint interval vs. Young/Daly

@@ -31,6 +31,7 @@ from .telemetry.clock import (
     OPT_START,
     StepClock,
 )
+from .telemetry.lifecycle import ExitRecorder, Heartbeat
 from .telemetry.nvml import GpuSampler, nvml_available
 from .telemetry.writer import JsonlWriter
 
@@ -45,6 +46,7 @@ class Scope:
         log_dir: str | Path,
         gpu_sample_interval: float = 1.0,
         faults: list[Fault] | None = None,
+        heartbeat_interval: float = 1.0,
     ):
         self.info = RankInfo.detect()
         self.device = _model_device(model)
@@ -82,8 +84,17 @@ class Scope:
                 "nvml": self._sampler is not None,
             }
         )
+        base = {"rank": self.info.rank, "attempt": self.info.restart_count}
+        self._heartbeat = (
+            Heartbeat(self._clock.position, self._writer.write, base, heartbeat_interval)
+            if heartbeat_interval > 0 else None
+        )
+        self._exits = ExitRecorder(self._clock.position, self._writer.write, base)
+        self._exits.install()
         if self._sampler:
             self._sampler.start()
+        if self._heartbeat:
+            self._heartbeat.start()
         self._closed = False
 
     def track(self, iterable: Iterable[T]) -> Iterator[T]:
@@ -133,8 +144,12 @@ class Scope:
         for hook in self._hooks:
             hook.remove()
         self._write_steps(self._clock.flush())
+        if self._heartbeat:
+            self._heartbeat.stop()
         if self._sampler:
             self._sampler.stop()
+        self._exits.uninstall()
+        self.event("close", step=self._clock.step)  # marks a clean shutdown
         self._writer.close()
 
     def __enter__(self) -> "Scope":
@@ -168,12 +183,13 @@ def attach(
     log_dir: str | Path = "runs/gpuscope",
     gpu_sample_interval: float = 1.0,
     faults: list[Fault] | None = None,
+    heartbeat_interval: float = 1.0,
 ) -> Scope:
     """Start recording per-step and per-GPU telemetry for this rank.
 
     ``faults`` (plus any in ``$GPUSCOPE_FAULT``) are injected for testing.
     """
-    return Scope(model, optimizer, log_dir, gpu_sample_interval, faults)
+    return Scope(model, optimizer, log_dir, gpu_sample_interval, faults, heartbeat_interval)
 
 
 def _model_device(model: torch.nn.Module) -> torch.device:

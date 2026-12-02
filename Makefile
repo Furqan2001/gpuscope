@@ -12,7 +12,7 @@ LOOPBACK := $(if $(filter Darwin,$(shell uname)),lo0,lo)
 TORCHRUN = GLOO_SOCKET_IFNAME=$(LOOPBACK) torchrun --nnodes=1 --nproc_per_node=$(NPROC) \
 	--rdzv-backend=c10d --rdzv-endpoint=127.0.0.1:$(PORT) --local-addr=127.0.0.1
 
-.PHONY: test demo demo-crash
+.PHONY: test demo demo-crash campaign
 
 test:
 	pytest -q
@@ -20,6 +20,7 @@ test:
 demo:
 	$(TORCHRUN) examples/train_gpt.py --model $(MODEL) --steps $(STEPS) --log-dir $(RUN)
 	gpuscope summarize $(RUN)
+	gpuscope diagnose $(RUN)
 
 # Kill rank 1 at step 35; torchrun restarts and training resumes from step 30.
 demo-crash:
@@ -27,3 +28,9 @@ demo-crash:
 	GPUSCOPE_FAULT="crash:rank=1:step=35" $(TORCHRUN) --max-restarts=2 \
 		examples/train_gpt.py --model $(MODEL) --steps 60 --ckpt-every 10 --log-dir $(RUN)-crash
 	gpuscope summarize $(RUN)-crash
+	gpuscope diagnose $(RUN)-crash
+
+# Randomized fault injection, then score diagnosis against ground truth.
+campaign:
+	python experiments/campaign.py --runs 40 --out runs/campaign
+	python experiments/score.py runs/campaign --json runs/campaign/results.json

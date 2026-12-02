@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from gpuscope.diagnose import diagnose
 from gpuscope.logs import load_run
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +60,11 @@ def test_crashed_rank_job_restarts_and_resumes_from_checkpoint(tmp_path, mode):
         assert resume["step"] == 10  # last checkpoint before the crash
         assert _attempt_steps(log, 1) == list(range(10, 24))
 
+    (finding,) = diagnose(tmp_path)
+    assert (finding.kind, finding.rank, finding.attempt) == ("crash", 1, 0)
+    assert finding.cause == ("killed" if mode == "kill" else "exception")
+    assert finding.metrics["resumed_from_step"] == 10
+
 
 def test_hung_rank_times_out_instead_of_blocking_forever(tmp_path):
     result = _run_example(
@@ -69,6 +75,10 @@ def test_hung_rank_times_out_instead_of_blocking_forever(tmp_path):
     log = load_run(tmp_path)[0]
     assert [m["restart_count"] for m in log.meta] == [0, 1]
     assert _attempt_steps(log, 1) == list(range(8, 16))
+
+    (finding,) = diagnose(tmp_path)
+    assert (finding.kind, finding.rank, finding.cause) == ("hang", 1, "stuck in data")
+    assert 2.5 < finding.metrics["detection_s"] < 6  # ~ the 3 s collective timeout
 
 
 def test_job_fails_once_restarts_are_exhausted(tmp_path):

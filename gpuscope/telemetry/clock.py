@@ -86,15 +86,32 @@ class StepClock:
         self._pending: deque[_Step] = deque()
         self._step_just_ended = False
         self.step = 0
+        # Read from other threads (heartbeat, exit recorder); a tuple assignment is atomic.
+        self.last_mark: tuple[str, float] | None = None
 
     def mark(self, name: str) -> None:
         event = None
         if self.use_cuda:
             event = torch.cuda.Event(enable_timing=True)
             event.record()
-        self._markers.append(_Marker(name, self._timer(), event))
+        now = self._timer()
+        self._markers.append(_Marker(name, now, event))
+        self.last_mark = (name, now)
         if name != OPT_END:
             self._step_just_ended = False
+
+    def position(self) -> dict[str, Any]:
+        """Where the loop is right now: step in progress, phase, and seconds
+        since the last marker (how long it has been stuck there)."""
+        mark = self.last_mark
+        if mark is None:
+            return {"step": self.step, "phase": None, "since": None}
+        name, wall = mark
+        return {
+            "step": self.step,
+            "phase": PHASE_OPENED_BY.get(name, "other"),
+            "since": round(self._timer() - wall, 3),
+        }
 
     def log(self, metrics: dict[str, Any]) -> None:
         """Attach metrics to the step in progress, or to the step that just

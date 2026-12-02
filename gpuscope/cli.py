@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import json
 from statistics import mean, median
 
-from .logs import load_run
+from .logs import load_run, samples_during
 from .telemetry.clock import PHASES
 
 
@@ -38,7 +39,7 @@ def summarize(log_dir: str, warmup: int) -> None:
             f" {'sm_mhz':>7}  throttle"
         )
         for rank, log in run.items():
-            gpu = _during(log.gpu, log.steps[warmup:])
+            gpu = samples_during(log.gpu, log.steps[warmup:])
             if not gpu:
                 continue
             reasons = sorted({r for g in gpu for r in (g["throttle"] or []) if r != "gpu_idle"})
@@ -76,16 +77,6 @@ def _print_lifecycle(run) -> None:
         print(f"checkpoints: {len(saves)} saved, median {ms:.0f} ms, {saves[-1]['bytes'] / 2**20:.1f} MB each")
 
 
-def _during(samples: list[dict], steps: list[dict]) -> list[dict]:
-    """GPU samples taken while ``steps`` were running, excluding startup and
-    shutdown idle time that would drag averages down."""
-    if not steps:
-        return []
-    start = steps[0]["ts"] - steps[0]["step_time"]
-    end = steps[-1]["ts"]
-    return [s for s in samples if start <= s["ts"] <= end]
-
-
 def _mean(samples: list[dict], key: str) -> float:
     values = [s[key] for s in samples if s.get(key) is not None]
     return mean(values) if values else float("nan")
@@ -102,9 +93,20 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("summarize", help="per-rank phase timing table")
     p.add_argument("log_dir")
     p.add_argument("--warmup", type=int, default=5, help="initial steps to skip")
+    p = sub.add_parser("diagnose", help="detect stragglers, throttling, crashes and hangs")
+    p.add_argument("log_dir")
+    p.add_argument("--json", action="store_true", help="machine-readable findings")
     args = parser.parse_args(argv)
     if args.command == "summarize":
         summarize(args.log_dir, args.warmup)
+    elif args.command == "diagnose":
+        from .diagnose import diagnose, render
+
+        findings = diagnose(args.log_dir)
+        if args.json:
+            print(json.dumps([f.to_dict() for f in findings], indent=2))
+        else:
+            print(render(findings, args.log_dir), end="")
 
 
 if __name__ == "__main__":
