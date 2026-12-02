@@ -33,16 +33,31 @@ def summarize(log_dir: str, warmup: int) -> None:
     print("\nphase columns are median ms per step")
 
     if any(log.gpu for log in run.values()):
-        print(f"\n{'rank':>4} {'util%':>6} {'mem_mb':>8} {'power_w':>8} {'temp_c':>7}  throttle")
+        print(
+            f"\n{'rank':>4} {'util%':>6} {'mem_mb':>8} {'power_w':>8} {'temp_c':>7}"
+            f" {'sm_mhz':>7}  throttle"
+        )
         for rank, log in run.items():
-            if not log.gpu:
+            gpu = _during(log.gpu, log.steps[warmup:])
+            if not gpu:
                 continue
-            reasons = sorted({r for g in log.gpu for r in (g["throttle"] or []) if r != "gpu_idle"})
+            reasons = sorted({r for g in gpu for r in (g["throttle"] or []) if r != "gpu_idle"})
             print(
-                f"{rank:>4} {_mean(log.gpu, 'util'):>6.0f} {_max(log.gpu, 'mem_used_mb'):>8.0f}"
-                f" {_mean(log.gpu, 'power_w'):>8.1f} {_max(log.gpu, 'temp_c'):>7.0f}"
-                f"  {', '.join(reasons) or '-'}"
+                f"{rank:>4} {_mean(gpu, 'util'):>6.0f} {_max(gpu, 'mem_used_mb'):>8.0f}"
+                f" {_mean(gpu, 'power_w'):>8.1f} {_max(gpu, 'temp_c'):>7.0f}"
+                f" {_mean(gpu, 'sm_clock_mhz'):>7.0f}  {', '.join(reasons) or '-'}"
             )
+        print("\nGPU columns cover the summarized steps only (util/power/clock mean, mem/temp max)")
+
+
+def _during(samples: list[dict], steps: list[dict]) -> list[dict]:
+    """GPU samples taken while ``steps`` were running, excluding startup and
+    shutdown idle time that would drag averages down."""
+    if not steps:
+        return []
+    start = steps[0]["ts"] - steps[0]["step_time"]
+    end = steps[-1]["ts"]
+    return [s for s in samples if start <= s["ts"] <= end]
 
 
 def _mean(samples: list[dict], key: str) -> float:
