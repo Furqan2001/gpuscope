@@ -66,9 +66,10 @@ def _final_state(log: RankLog, attempt: int) -> dict | None:
     beats = log.in_attempt(log.heartbeats, attempt)
     steps = log.in_attempt(log.steps, attempt)
     trail = beats + ([exit_] if exit_ else [])
+    times = [x["ts"] for x in (trail[-1] if trail else None, steps[-1] if steps else None) if x]
+    trail = _drop_teardown(trail)
     last = trail[-1] if trail else None
     step, phase = position(last)
-    times = [x["ts"] for x in (last, steps[-1] if steps else None) if x]
     return {
         "closed": any(e["event"] == "close" for e in events),
         "exit": exit_,
@@ -80,6 +81,18 @@ def _final_state(log: RankLog, attempt: int) -> dict | None:
         "progress": step if step is not None else (steps[-1]["step"] + 1 if steps else 0),
         "last_logged_step": steps[-1]["step"] if steps else None,
     }
+
+
+def _drop_teardown(trail: list[dict]) -> list[dict]:
+    """Ignore a final record that moved off a long-held position.
+
+    When NCCL aborts a stuck collective, the kernel returns and the stream
+    runs on for a moment before the process dies; a heartbeat in that window
+    shows the teardown (e.g. "optimizer"), not where the rank was stuck.
+    """
+    if len(trail) >= 2 and position(trail[-1]) != position(trail[-2]) and _stuck_for(trail[:-1]) >= MIN_STALL_S:
+        return trail[:-1]
+    return trail
 
 
 def _stuck_for(trail: list[dict]) -> float:
@@ -140,7 +153,7 @@ def _classify(state: dict[int, dict], attempt: int) -> list[Finding]:
         stalled_at = s["last_ts"] - s["stuck"]
         gave_up = [state[q]["last_ts"] for q in waiting]
         metrics = {"detection_s": round(min(gave_up) - stalled_at, 3)}
-        evidence.append(f"peers gave up {metrics['detection_s']:.1f} s after the stall (collective timeout)")
+        evidence.append(f"peers gave up {metrics['detection_s']:.1f} s after the stall")
         return [Finding(
             kind="hang", severity="critical", title=f"rank {r} hung",
             rank=r, attempt=attempt, cause=f"stuck in {s['phase']}", steps=(s["step"],) * 2,

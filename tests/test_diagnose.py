@@ -182,3 +182,35 @@ def test_gpu_crash_uses_gpu_position_of_waiting_peers(tmp_path):
     })
     (f,) = diagnose(tmp_path)
     assert (f.kind, f.rank, f.cause, f.steps) == ("crash", 1, "killed", (12, 12))
+
+
+def test_gpu_hang_ignores_the_abort_teardown_heartbeat(tmp_path):
+    """Seen on Kaggle: when NCCL aborts the stuck all-reduce, the peer's stream
+    runs on into the optimizer and one last heartbeat records that just before
+    the process dies. The long stall, not the teardown, is where it was."""
+    _failed_attempt(tmp_path, 2, {
+        1: {"reason": "SIGTERM", "step": 12, "phase": "data", "since": 20.4, "gpu_step": 12, "gpu_phase": "data"},
+    })
+    _heartbeats(tmp_path / "rank0.jsonl", 0, 1980.0, 19, step=13, phase="other", since=0.0,
+                gpu_step=12, gpu_phase="backward")
+    _events(tmp_path / "rank0.jsonl", [{"type": "hb", "rank": 0, "attempt": 0, "ts": 2000.0, "step": 13,
+                                        "phase": "other", "since": 20.0, "gpu_step": 12, "gpu_phase": "optimizer"}])
+    (f,) = diagnose(tmp_path)
+    assert (f.kind, f.rank, f.cause) == ("hang", 1, "stuck in data")
+
+
+def test_rank_slow_all_run_is_one_episode_despite_checkpoints(tmp_path):
+    """Seen on Kaggle: a hotter GPU clocks ~25% lower for the whole run, near the
+    straggler threshold, while rank 0 pauses to save a checkpoint every 10
+    steps. That is one episode, and with no balanced steps to compare against
+    the slowdown is estimated from the lag."""
+    write_run(tmp_path, world=2, steps=60, clock="gpu", local=lambda r, s: (
+        {"forward": 0.0011} if r == 1 else {"other": 0.02} if s % 10 == 1 and s > 1 else {}
+    ))
+    _events(tmp_path / "rank0.jsonl", [
+        {"type": "event", "event": "checkpoint_save", "rank": 0, "attempt": 0, "ts": 1000.0, "step": s}
+        for s in range(10, 60, 10)
+    ])
+    (f,) = diagnose(tmp_path)
+    assert (f.kind, f.rank, f.cause) == ("straggler", 1, "compute")
+    assert "estimated from the lag" in f.evidence[1]

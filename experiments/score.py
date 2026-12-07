@@ -7,6 +7,16 @@ rank (and, for stragglers, overlaps the injected step window). Further
 findings for the same fault (a straggler episode reported in pieces) count
 as fragments, not false positives. Findings that match no injected fault are
 false positives. Informational findings are ignored.
+
+Real hardware also slows down on its own: a GPU that runs hotter than its
+peer clocks lower under the same power cap. These are listed separately as
+*uninjected hardware slowdowns*, never as detections:
+
+  - throttling findings, which restate an NVML clock/throttle reading and
+    are never injected;
+  - compute straggler findings on a rank whose NVML SM clock ran measurably
+    below its peers'. The clock comes from NVML, independent of the phase
+    timing the straggler detector uses, so the two signals corroborate.
 """
 
 from __future__ import annotations
@@ -18,6 +28,7 @@ from pathlib import Path
 from statistics import median
 
 from gpuscope.diagnose import diagnose
+from gpuscope.logs import load_run, samples_during
 
 EXPECTED_CAUSE = {
     ("straggler", "data"): "data",
@@ -26,6 +37,29 @@ EXPECTED_CAUSE = {
     ("crash", "exception"): "exception",
     ("hang", None): "stuck in data",
 }
+
+
+CLOCK_GAP = 0.10  # a rank's median SM clock this far below its peers' counts as slow
+WARMUP = 3  # initial steps per attempt left out, as the detector does
+
+
+def slow_gpus(run_dir: Path) -> set[tuple[int, int]]:
+    """(rank, attempt) pairs whose GPU clock ran measurably below their peers'."""
+    run = load_run(run_dir)
+    slow = set()
+    for attempt in sorted({a for log in run.values() for a in log.attempts()}):
+        clocks = {}
+        for rank, log in run.items():
+            steps = log.in_attempt(log.steps, attempt)[WARMUP:]
+            samples = samples_during(log.gpu, steps)  # selected by time
+            values = [g["sm_clock_mhz"] for g in samples if g.get("sm_clock_mhz")]
+            if values:
+                clocks[rank] = median(values)
+        for rank, clock in clocks.items():
+            peers = [c for r, c in clocks.items() if r != rank]
+            if peers and clock < (1 - CLOCK_GAP) * median(peers):
+                slow.add((rank, attempt))
+    return slow
 
 
 def load_truth(run_dir: Path) -> list[dict]:
@@ -69,10 +103,20 @@ def score_run(run_dir: Path) -> dict:
             outcome["metrics"] = f.metrics
             break
         outcomes.append(outcome)
-    false_positives = [
-        {"kind": f.kind, "rank": f.rank, "title": f.title} for i, f in enumerate(findings) if i not in matched
-    ]
-    return {"run": run_dir.name, "scenario": scenario["kind"], "outcomes": outcomes, "false_positives": false_positives}
+    slow = slow_gpus(run_dir)
+    false_positives, hardware = [], []
+    for i, f in enumerate(findings):
+        if i in matched:
+            continue
+        entry = {"kind": f.kind, "rank": f.rank, "attempt": f.attempt, "title": f.title}
+        explained = f.kind == "throttling" or (
+            f.kind == "straggler" and f.cause == "compute" and (f.rank, f.attempt) in slow
+        )
+        (hardware if explained else false_positives).append(entry)
+    return {
+        "run": run_dir.name, "scenario": scenario["kind"], "outcomes": outcomes,
+        "false_positives": false_positives, "hardware_slowdowns": hardware,
+    }
 
 
 def summarize(results: list[dict]) -> str:
@@ -120,6 +164,16 @@ def summarize(results: list[dict]) -> str:
     for r in results:
         for fp in r["false_positives"]:
             lines.append(f"  - {r['run']} ({r['scenario']}): {fp['title']}")
+    hardware = [(r, h) for r in results for h in r.get("hardware_slowdowns", [])]
+    if hardware:
+        runs = sorted({r["run"] for r, _ in hardware})
+        lines += [
+            "",
+            f"uninjected hardware slowdowns: {len(hardware)} finding(s) in {len(runs)} run(s)"
+            f" (throttling, or compute stragglers on a GPU clocked >= {CLOCK_GAP:.0%} below its peers by NVML)",
+        ]
+        for r, h in hardware:
+            lines.append(f"  - {r['run']} ({r['scenario']}): {h['title']}")
     return "\n".join(lines)
 
 

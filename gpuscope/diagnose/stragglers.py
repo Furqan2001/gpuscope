@@ -38,6 +38,13 @@ def find_stragglers(run: dict[int, RankLog], clock: str, th: Thresholds) -> list
         return []
     findings = []
     for attempt, rows in aligned_steps(run, th.warmup).items():
+        # Checkpoint saves stall the saving rank for a step or two by design; they are
+        # logged events, not stragglers, and would otherwise split real episodes.
+        saving = {
+            e["step"] + d for log in run.values() for e in log.in_attempt(log.events, attempt)
+            if e["event"] == "checkpoint_save" for d in (0, 1)
+        }
+        rows = [row for row in rows if row[0] not in saving]
         if len(rows) < th.min_steps:
             continue
         lateness = []  # per row: {rank: seconds}
@@ -48,16 +55,23 @@ def find_stragglers(run: dict[int, RankLog], clock: str, th: Thresholds) -> list
         smoothed = {r: rolling_median([row[r] for row in lateness], th.window) for r in ranks}
         step_time = [median(rec["step_time"] for rec in records.values()) for _, records in rows]
 
+        # Hysteresis: a rank is flagged above min_slowdown and stays flagged until it
+        # drops below half of it, so a slowdown hovering at the threshold (e.g. a
+        # GPU throttling for the whole run) is one episode, not a string of fragments.
         flagged: list[int | None] = []
+        imbalance = []  # per row: estimated slowdown caused by the latest rank
         for i in range(len(rows)):
             top = max(ranks, key=lambda r: smoothed[r][i])
             lag = smoothed[top][i]
-            healthy = max(step_time[i] - lag, 1e-9)
-            flagged.append(top if lag > th.min_lateness and lag / healthy > th.min_slowdown else None)
+            imbalance.append(lag / max(step_time[i] - lag, 1e-9) if lag > th.min_lateness else 0.0)
+            limit = th.min_slowdown / 2 if flagged and flagged[-1] == top else th.min_slowdown
+            flagged.append(top if imbalance[i] > limit else None)
 
         episodes = _episodes(flagged, th)
         for rank, start, end in episodes:
-            findings.append(_describe(rows, lateness, step_time, episodes, rank, start, end, attempt, clock, ranks, th))
+            findings.append(_describe(
+                rows, lateness, step_time, imbalance, episodes, rank, start, end, attempt, clock, ranks, th,
+            ))
     return findings
 
 
@@ -84,17 +98,21 @@ def _episodes(flagged: list[int | None], th: Thresholds) -> list[tuple[int, int,
     return episodes
 
 
-def _describe(rows, lateness, step_time, episodes, rank, start, end, attempt, clock, ranks, th) -> Finding:
+def _describe(rows, lateness, step_time, imbalance, episodes, rank, start, end, attempt, clock, ranks, th) -> Finding:
     seg = range(start, end + 1)
     peers = [r for r in ranks if r != rank]
     lag = median(lateness[i][rank] for i in seg)
     step = median(step_time[i] for i in seg)
-    # Prefer measured healthy steps (away from any episode) as the baseline: lateness
-    # misses slowdown inside the straggler's own backward compute.
+    # Prefer measured balanced steps (away from any episode, ranks arriving together)
+    # as the baseline: lateness misses slowdown inside the straggler's own backward
+    # compute. Without enough of them (a rank slow all run), estimate from the lag.
     margin = th.window // 2
     busy = {i for _, a, b in episodes for i in range(a - margin, b + margin + 1)}
-    healthy_steps = [step_time[i] for i in range(len(rows)) if i not in busy]
-    healthy = median(healthy_steps) if len(healthy_steps) >= th.min_steps else step - lag
+    balanced = [
+        step_time[i] for i in range(len(rows)) if i not in busy and imbalance[i] < th.min_slowdown / 4
+    ]
+    measured = len(balanced) >= th.min_steps
+    healthy = median(balanced) if measured else step - lag
     slowdown = step / max(healthy, 1e-9) - 1
 
     # Extra time in each of the straggler's own phases, relative to its peers.
@@ -119,7 +137,10 @@ def _describe(rows, lateness, step_time, episodes, rank, start, end, attempt, cl
     evidence = [
         f"rank {rank} reaches the gradient all-reduce {lag * 1000:.1f} ms/step after the earliest rank",
         f"peers wait in all-reduce for it, slowing every step by {slowdown:.0%}"
-        f" ({step * 1000:.1f} ms/step vs ~{healthy * 1000:.1f} ms healthy)",
+        + (
+            f" ({step * 1000:.1f} ms/step vs ~{healthy * 1000:.1f} ms healthy)" if measured
+            else f" (estimated from the lag: no balanced steps to compare against)"
+        ),
     ]
     if own is not None:
         evidence.append(
