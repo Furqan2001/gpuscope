@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TORCHRUN = Path(sys.executable).with_name("torchrun")
+TORCHRUN = [sys.executable, "-m", "torch.distributed.run"]  # the torchrun script may not sit next to python
 
 KINDS = ["clean"] * 2 + ["straggler_data"] * 3 + ["straggler_compute"] * 3 + ["crash_kill", "crash_exception", "hang"]
 PRESETS = {  # step times differ ~10x, so delays scale with them
@@ -70,7 +70,7 @@ def run(s: dict, out: Path) -> dict:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     cmd = [
-        str(TORCHRUN), "--nnodes=1", f"--nproc_per_node={s['nproc']}", f"--max-restarts={s['max_restarts']}",
+        *TORCHRUN, "--nnodes=1", f"--nproc_per_node={s['nproc']}", f"--max-restarts={s['max_restarts']}",
         "--rdzv-backend=c10d", f"--rdzv-endpoint=127.0.0.1:{port}", "--local-addr=127.0.0.1",
         str(ROOT / "examples" / "train_gpt.py"), "--device", s["device"], "--model", s["model"],
         "--steps", str(s["steps"]),

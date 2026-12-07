@@ -14,7 +14,7 @@ from gpuscope.diagnose import diagnose
 from gpuscope.logs import load_run
 
 ROOT = Path(__file__).resolve().parents[1]
-TORCHRUN = Path(sys.executable).with_name("torchrun")
+TORCHRUN = [sys.executable, "-m", "torch.distributed.run"]  # the torchrun script may not sit next to python
 
 
 def _free_port() -> int:
@@ -28,7 +28,7 @@ def _run_example(log_dir, fault, *args, nproc=2, max_restarts=2, timeout=120):
     if sys.platform == "darwin":
         env["GLOO_SOCKET_IFNAME"] = "lo0"
     cmd = [
-        str(TORCHRUN), "--nnodes=1", f"--nproc_per_node={nproc}", f"--max-restarts={max_restarts}",
+        *TORCHRUN, "--nnodes=1", f"--nproc_per_node={nproc}", f"--max-restarts={max_restarts}",
         # c10d rendezvous gives each restart a fresh store; static rendezvous
         # (--master_addr) reuses one, and restarted ranks can read the dead
         # attempt's addresses and hang.
