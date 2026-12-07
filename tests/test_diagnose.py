@@ -153,3 +153,32 @@ def test_mildly_throttled_gpu_is_still_reported_by_clock(tmp_path):
               gpu=gpu, clock="gpu")
     throttled = [f for f in diagnose(tmp_path) if f.kind == "throttling"]
     assert [(f.rank, f.cause) for f in throttled] == [(1, "clock")]
+
+
+def _heartbeats(path, rank, start, seconds, **pos):
+    _events(path, [
+        {"type": "hb", "rank": rank, "attempt": 0, "ts": start + i, **pos} for i in range(int(seconds) + 1)
+    ])
+
+
+def test_gpu_hang_with_watchdog_aborted_peers(tmp_path):
+    """NCCL: peers' GPUs sit in the all-reduce while Python runs ahead, then the
+    watchdog aborts them without an exit record. The hung rank is the one
+    stuck outside the collective, not the silent ones."""
+    _failed_attempt(tmp_path, 2, {
+        1: {"reason": "SIGTERM", "step": 12, "phase": "data", "since": 20.4, "gpu_step": 12, "gpu_phase": "data"},
+    })
+    _heartbeats(tmp_path / "rank0.jsonl", 0, 1980.0, 19, step=14, phase="forward", since=0.0,
+                gpu_step=12, gpu_phase="backward")
+    (f,) = diagnose(tmp_path)
+    assert (f.kind, f.rank, f.cause) == ("hang", 1, "stuck in data")
+
+
+def test_gpu_crash_uses_gpu_position_of_waiting_peers(tmp_path):
+    """Python on the surviving rank is two steps ahead; its GPU is waiting
+    in the all-reduce of the step the dead rank never reached."""
+    _failed_attempt(tmp_path, 2, {
+        0: {"reason": "SIGTERM", "step": 14, "phase": "forward", "since": 0.01, "gpu_step": 12, "gpu_phase": "backward"},
+    })
+    (f,) = diagnose(tmp_path)
+    assert (f.kind, f.rank, f.cause, f.steps) == ("crash", 1, "killed", (12, 12))

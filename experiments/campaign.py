@@ -1,6 +1,7 @@
 """Run many randomized fault-injection scenarios of the example trainer.
 
-    python experiments/campaign.py --runs 40 --out runs/campaign
+    python experiments/campaign.py --runs 40 --out runs/campaign            # CPU, 2-4 ranks
+    python experiments/campaign.py --device cuda --runs 20 --out runs/gpu   # all local GPUs
     python experiments/score.py runs/campaign
 
 Each run gets its own directory with telemetry, ``ground_truth.jsonl``
@@ -25,18 +26,24 @@ ROOT = Path(__file__).resolve().parents[1]
 TORCHRUN = Path(sys.executable).with_name("torchrun")
 
 KINDS = ["clean"] * 2 + ["straggler_data"] * 3 + ["straggler_compute"] * 3 + ["crash_kill", "crash_exception", "hang"]
-DELAYS_MS = [0.5, 1, 2, 4, 8]
+PRESETS = {  # step times differ ~10x, so delays scale with them
+    "cpu": {"model": "tiny", "delays_ms": [0.5, 1, 2, 4, 8], "timeout": 4},
+    "cuda": {"model": "small", "delays_ms": [2, 5, 10, 20, 40], "timeout": 20},
+}
 
 
-def scenario(rng: random.Random, steps: int) -> dict:
+def scenario(rng: random.Random, steps: int, cfg: dict) -> dict:
     kind = rng.choice(KINDS)
-    nproc = rng.choice([2, 3, 4])
+    nproc = cfg["nproc"] or rng.choice([2, 3, 4])
     rank = rng.randrange(nproc)
-    s: dict = {"kind": kind, "nproc": nproc, "steps": steps, "args": [], "fault": "", "max_restarts": 0}
+    s: dict = {
+        "kind": kind, "nproc": nproc, "steps": steps, "device": cfg["device"], "model": cfg["model"],
+        "args": [], "fault": "", "max_restarts": 0,
+    }
     if kind.startswith("straggler"):
         onset = rng.randint(10, 25)
         until = onset + rng.randint(15, 30) if rng.random() < 0.7 else None
-        delay = rng.choice(DELAYS_MS) / 1000
+        delay = rng.choice(cfg["delays_ms"]) / 1000
         where = kind.split("_")[1]
         s["fault"] = f"straggler:rank={rank}:step={onset}:delay={delay}:where={where}" + (
             f":until={until}" if until else ""
@@ -49,7 +56,7 @@ def scenario(rng: random.Random, steps: int) -> dict:
             else f"crash:rank={rank}:step={step}:mode={kind.split('_')[1]}"
         )
         s["max_restarts"] = 1
-        s["args"] = ["--ckpt-every", "10", "--timeout", "4"]
+        s["args"] = ["--ckpt-every", "10", "--timeout", str(cfg["timeout"])]
     return s
 
 
@@ -65,11 +72,12 @@ def run(s: dict, out: Path) -> dict:
     cmd = [
         str(TORCHRUN), "--nnodes=1", f"--nproc_per_node={s['nproc']}", f"--max-restarts={s['max_restarts']}",
         "--rdzv-backend=c10d", f"--rdzv-endpoint=127.0.0.1:{port}", "--local-addr=127.0.0.1",
-        str(ROOT / "examples" / "train_gpt.py"), "--device", "cpu", "--steps", str(s["steps"]),
+        str(ROOT / "examples" / "train_gpt.py"), "--device", s["device"], "--model", s["model"],
+        "--steps", str(s["steps"]),
         "--log-dir", str(out), *s["args"],
     ]
     start = time.time()
-    result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=300)
+    result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600)
     s = {**s, "returncode": result.returncode, "seconds": round(time.time() - start, 1)}
     (out / "scenario.json").write_text(json.dumps(s, indent=2))
     (out / "torchrun.log").write_text(result.stderr[-20000:])
@@ -82,10 +90,17 @@ def main() -> None:
     p.add_argument("--steps", type=int, default=60)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="runs/campaign")
+    p.add_argument("--device", choices=sorted(PRESETS), default="cpu")
+    p.add_argument("--nproc", type=int, help="ranks per run (default: 2-4 on CPU, every GPU on CUDA)")
     args = p.parse_args()
+    cfg = {**PRESETS[args.device], "device": args.device, "nproc": args.nproc}
+    if args.device == "cuda" and not cfg["nproc"]:
+        import torch
+
+        cfg["nproc"] = torch.cuda.device_count()
     rng = random.Random(args.seed)
     for i in range(args.runs):
-        s = run(scenario(rng, args.steps), Path(args.out) / f"run_{i:03d}")
+        s = run(scenario(rng, args.steps, cfg), Path(args.out) / f"run_{i:03d}")
         print(f"[{i + 1}/{args.runs}] {s['kind']:<18} nproc={s['nproc']} rc={s['returncode']} {s['seconds']}s  {s['fault']}",
               flush=True)
 

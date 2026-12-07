@@ -102,16 +102,36 @@ class StepClock:
 
     def position(self) -> dict[str, Any]:
         """Where the loop is right now: step in progress, phase, and seconds
-        since the last marker (how long it has been stuck there)."""
+        since the last marker (how long it has been stuck there).
+
+        On CUDA the Python loop can run steps ahead of the device, so this also
+        reports ``gpu_step``/``gpu_phase``: the newest marker the GPU stream has
+        actually reached. A rank whose GPU is blocked in an all-reduce shows
+        ``gpu_phase="backward"`` even while Python is queuing later steps.
+        Safe to call from other threads.
+        """
         mark = self.last_mark
         if mark is None:
-            return {"step": self.step, "phase": None, "since": None}
-        name, wall = mark
-        return {
-            "step": self.step,
-            "phase": PHASE_OPENED_BY.get(name, "other"),
-            "since": round(self._timer() - wall, 3),
-        }
+            pos = {"step": self.step, "phase": None, "since": None}
+        else:
+            name, wall = mark
+            pos = {
+                "step": self.step,
+                "phase": PHASE_OPENED_BY.get(name, "other"),
+                "since": round(self._timer() - wall, 3),
+            }
+        if self.use_cuda:
+            pos.update(self._gpu_position())
+        return pos
+
+    def _gpu_position(self) -> dict[str, Any]:
+        # list() copies under the GIL, so concurrent appends cannot break iteration.
+        candidates = [(s.index, m) for s in list(self._pending) for m in s.markers]
+        candidates += [(self.step, m) for m in list(self._markers)]
+        for index, marker in reversed(candidates):
+            if marker.event is not None and marker.event.query():
+                return {"gpu_step": index, "gpu_phase": PHASE_OPENED_BY.get(marker.name, "other")}
+        return {"gpu_step": None, "gpu_phase": None}
 
     def log(self, metrics: dict[str, Any]) -> None:
         """Attach metrics to the step in progress, or to the step that just
