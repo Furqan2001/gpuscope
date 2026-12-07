@@ -3,8 +3,8 @@
 Telemetry and fault diagnosis for PyTorch distributed (DDP) training.
 
 > **Status: early development.** Telemetry, fault injection, recovery and
-> automated diagnosis work and are tested on CPU (gloo, 2-8 ranks).
-> Telemetry is validated on 2x T4 (NCCL, NVML); diagnosis on GPUs is next.
+> automated diagnosis are tested on CPU (gloo, 2-8 ranks) and validated on a
+> single node with 2x T4 over PCIe (NCCL, NVML; Kaggle).
 
 ## What it records
 
@@ -82,10 +82,17 @@ checkpoints: 6 saved, median 11 ms, 1.4 MB each
 ```
 
 `init_distributed` is a thin wrapper over `dist.init_process_group` that
-namespaces the rendezvous store by restart count. Under torchrun the workers'
-store outlives restarts, and without this a relaunched rank intermittently
-read the dead attempt's connection keys and stalled until its timeout
-(several times across a few dozen local runs; 0 of 15 with the fix).
+gives every restart attempt a fresh key-value store. Under torchrun the
+workers bootstrap through the launcher's store, which outlives restarts, and
+keys left by a failed attempt leak into the next one:
+
+- **gloo**: a relaunched rank intermittently read the dead attempt's
+  connection keys and stalled until its timeout.
+- **NCCL**: on a collective timeout, NCCL writes a "dump debug info" signal
+  to the store, deliberately bypassing key prefixes. The restarted attempt
+  read the stale signal, trained to completion, then blocked at shutdown for
+  ~8 minutes until NCCL's heartbeat monitor killed it (hang runs on 2x T4:
+  573 s each before the fix, ~100 s after).
 
 ## Diagnosis
 
@@ -93,33 +100,69 @@ read the dead attempt's connection keys and stalled until its timeout
 wrong, on which rank, and why (`--json` for machine-readable output):
 
 ```
-[CRITICAL] rank 1 died abruptly  (step 25, attempt 0)
-    cause: killed
-    - rank 1 left no exit record (SIGKILL, OOM kill, or segfault); last seen after logging step 23
-    - peers were waiting for it in the all-reduce of step 25
-    - rank 0: stopped by SIGTERM in backward at step 25
-    - recovered: restarted after 1.4 s, training again after 1.4 s, resumed from step 20 (5 steps redone)
+[CRITICAL] rank 1 hung  (step 50, attempt 0)
+    cause: stuck in data
+    - rank 1 made no progress for 80.3 s in data at step 50
+    - rank(s) 0 were blocked in the all-reduce waiting for it
+    - peers gave up 80.1 s after the stall
+    - recovered: restarted after 4.3 s, training again after 4.9 s, resumed from step 40 (10 steps redone)
 
-[WARNING ] rank 2 is a straggler  (steps 15-44)
-    cause: data (data loading)
-    - rank 2 reaches the gradient all-reduce 6.7 ms/step after the earliest rank
-    - peers wait in all-reduce for it, slowing every step by 19% (16.9 ms/step vs ~14.3 ms healthy)
-    - its data phase takes 6.6 ms/step vs 0.3 ms on peers (94% of the lag)
+[WARNING ] rank 0 is a straggler  (steps 42-59)
+    cause: compute (forward compute)
+    - rank 0 reaches the gradient all-reduce 12.0 ms/step after the earliest rank
+    - peers wait in all-reduce for it, slowing every step by 11% (estimated from the lag: no balanced steps to compare against)
+    - its forward phase takes 33.4 ms/step vs 21.4 ms on peers (100% of the lag)
+    - its GPU is throttled: SM clock 735 MHz vs 900 MHz on peers (18% lower)
 ```
+
+Both are real diagnoses from 2x T4. The hang was injected. The straggler was
+not: that GPU ran at 82 °C vs 73 °C for its peer and, under the same 70 W
+power cap, clocked 18% lower.
 
 | Finding | How it is detected |
 |---|---|
-| **straggler** | Ranks that arrive early at the gradient all-reduce wait inside it, which lands in their `backward` phase. *Lateness* = max backward across ranks minus a rank's own backward, smoothed over 5 steps; a rank whose lateness exceeds 10% of the step is a straggler. The phase holding its extra time names the cause (data, compute, host). |
+| **straggler** | Ranks that arrive early at the gradient all-reduce wait inside it, which lands in their `backward` phase. *Lateness* = max backward across ranks minus a rank's own backward, smoothed over 5 steps; a rank whose lateness exceeds 10% of the step is a straggler (and stays one until it drops below 5%). The phase holding its extra time names the cause (data, compute, host). Checkpoint-save steps are skipped. |
 | **input_bound** | Every rank spends >20% of the step waiting for data: a pipeline problem rather than one bad rank. |
 | **crash** | Each rank leaves an exit record (exception, or SIGTERM from torchrun with the step and phase it was in) unless it was killed outright. A non-communication exception, or a rank that left *no* record while its peers did, is the culprit. |
-| **hang** | Everyone was stopped, but one rank was stuck *outside* the all-reduce (its peers were blocked inside it). Heartbeats record where each rank is once a second, even when stuck. |
+| **hang** | Everyone was stopped, but one rank was stuck *outside* the all-reduce (its peers were blocked inside it). Heartbeats record where each rank is once a second, even when stuck. On CUDA, positions come from the newest CUDA event the GPU has completed, since the Python loop runs steps ahead of the device. |
 | **throttling** | Thermal/hardware slowdown reasons from NVML, or an SM clock >10% below peers. Power capping alone is reported as informational, since power-limited GPUs like the T4 sit at their cap under any load. |
 | **underutilized** | Mean GPU utilization <60%, attributed to waiting for a straggler, data starvation, or too little work per step. |
 
-### Accuracy (CPU, 40 randomized runs)
+### Accuracy
 
-`make campaign` runs randomized faults on 2-4 CPU ranks and scores the
-diagnosis against `ground_truth.jsonl`:
+`experiments/campaign.py` runs randomized faults and `experiments/score.py`
+scores the diagnosis against `ground_truth.jsonl`.
+
+**2x T4 (NCCL, GPT ~10.8M params, ~95-120 ms/step), 30 runs:**
+
+| fault | injected | detected | right cause | median onset error |
+|---|---|---|---|---|
+| crash (SIGKILL) | 6 | 6 | 6/6 | - |
+| crash (exception) | 2 | 2 | 2/2 | - |
+| hang | 5 | 5 | 5/5 | - |
+| straggler (compute) | 10 | 10 | 10/10 | 0 steps |
+| straggler (data) | 4 | 3 | 3/3 | 0 steps |
+
+0 false positives (3 runs fault-free). Median recovery: restart 4.9 s after
+the failure, training again after 5.4 s, 7 steps redone. The one miss was a
+5 ms data delay injected while the *other* GPU was already ~8 ms behind from
+running hot: the injected delay overlapped the natural one and added ~1% to
+step time. Compute delays are nominal: the injector burns a matmul workload
+calibrated at startup, which took ~1.7-1.8x as long on a hot, power-capped GPU.
+
+Hangs surface ~80 s after the stall with a 20 s collective timeout: after
+timing out, NCCL waits up to 60 s for a debug dump before tearing down
+(`TORCH_NCCL_WAIT_TIMEOUT_DUMP_MILSEC`; `TORCH_NCCL_DUMP_ON_TIMEOUT=0` did
+not shorten it).
+
+**Uninjected slowdowns.** Over a ~15-minute session both T4s heat up and
+lower their clocks to stay within the power cap, one more than the other
+(GPU 0 in one session, GPU 1 in another). The diagnosis reported this in 17
+of 30 runs. The scorer lists it separately rather than as false positives,
+and only when NVML independently shows that GPU clocked >= 10% below its
+peer, so the timing-based detector and the hardware counters must agree.
+
+**CPU (gloo, 2-4 ranks, ~8 ms/step), 40 runs:**
 
 | fault | injected | detected | right cause | median onset error |
 |---|---|---|---|---|
@@ -129,11 +172,10 @@ diagnosis against `ground_truth.jsonl`:
 | straggler (compute) | 10 | 10 | 10/10 | 0 steps |
 | straggler (data) | 16 | 15 | 15/15 | 0 steps |
 
-0 false positives across all 40 runs (8 of them fault-free). The one miss
-was a 0.5 ms delay on an ~8 ms step (~6%), under the 10% threshold. Median
-recovery: restart 1.9 s after the failure; hangs surface 4.0 s after the
-stall (the configured collective timeout). These are CPU results with small
-samples for crashes and hangs; GPU results are pending.
+0 false positives (8 runs fault-free). The miss was a 0.5 ms delay (~6% of
+a step), under the 10% threshold. Restart 1.9 s; hangs surface 4.0 s after
+the stall (4 s gloo timeout). Samples for crashes and hangs are small on
+both platforms.
 
 ### Known limits
 
@@ -142,8 +184,9 @@ samples for crashes and hangs; GPU results are pending.
   same backward time. A genuinely slow GPU also slows forward, which is
   caught (and the throttling detector flags its clock), but timing each
   all-reduce bucket would close the gap.
-- Stragglers below ~10% slowdown are deliberately not reported, and episodes
-  near the threshold can be reported in pieces.
+- Stragglers below ~10% slowdown are deliberately not reported. A slowdown
+  on one rank can mask a similar one on another: DDP waits for the slowest,
+  so only the larger delay costs time.
 - A killed rank's final step record is lost (records are written one step
   late so metrics logged after `optimizer.step()` attach to the right step).
 
