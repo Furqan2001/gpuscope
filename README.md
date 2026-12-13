@@ -128,6 +128,24 @@ power cap, clocked 18% lower.
 | **throttling** | Thermal/hardware slowdown reasons from NVML, or an SM clock >10% below peers. Power capping alone is reported as informational, since power-limited GPUs like the T4 sit at their cap under any load. |
 | **underutilized** | Mean GPU utilization <60%, attributed to waiting for a straggler, data starvation, or too little work per step. |
 
+### HTML report
+
+`gpuscope report <log_dir>` writes `<log_dir>/report.html`: one
+self-contained file (no network, no dependencies) with the findings, then
+every view on a shared time axis: each rank's launch attempts and how they
+exited, arrival lag at the all-reduce, step time, and GPU clock, temperature
+and utilization. Findings shade the steps they cover. Drag across any chart
+to zoom them all (the range is kept in the URL); every chart has a table
+view, and the page follows the system light/dark setting. Past 8 ranks, only
+ranks named in findings get their own color and the rest fold into one
+series.
+
+![Report for a hang on 2x T4](docs/report.png)
+
+Above: rank 1 hangs at step 50. Rank 0 waits in the all-reduce for 80 s
+until NCCL aborts it, leaving no exit record (red); torchrun stops rank 1
+(gray) and relaunches both from the step-40 checkpoint.
+
 ### Accuracy
 
 `experiments/campaign.py` runs randomized faults and `experiments/score.py`
@@ -196,8 +214,8 @@ both platforms.
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 make test
-make demo NPROC=4          # 4-rank DDP on CPU, then prints a summary
-make demo-crash NPROC=2    # crash a rank, recover from checkpoint
+make demo NPROC=4          # 4-rank DDP on CPU: summary, diagnosis, runs/demo/report.html
+make demo-crash NPROC=2    # crash a rank, recover from checkpoint, report
 make campaign              # 40 randomized faults, then accuracy tables
 ```
 
@@ -208,6 +226,7 @@ pip install -e ".[gpu]"
 torchrun --standalone --nproc_per_node=2 examples/train_gpt.py --model small --amp
 gpuscope summarize runs/demo
 gpuscope diagnose runs/demo
+gpuscope report runs/demo
 ```
 
 ## Layout
@@ -224,8 +243,9 @@ gpuscope/
   faults/           opt-in crash / hang / straggler injection + ground truth
   recovery/         atomic checkpointing and resume
   diagnose/         stragglers, input-bound, GPU health, crash/hang analysis
+  report/           self-contained HTML report (template + data builder)
   logs.py           log loader
-  cli.py            gpuscope summarize / diagnose
+  cli.py            gpuscope summarize / diagnose / report
 examples/           small GPT + synthetic data + DDP training script
 experiments/        fault campaign runner and scorer
 tests/              unit, synthetic-log, multi-process and end-to-end tests
@@ -236,5 +256,5 @@ tests/              unit, synthetic-log, multi-process and end-to-end tests
 1. ~~Per-rank telemetry~~
 2. ~~Fault injection (crash, hang, straggler) and checkpoint-based recovery~~
 3. ~~`gpuscope diagnose`: straggler / throttling / underutilization / crash / hang detection with root-cause attribution~~
-4. HTML report
+4. ~~HTML report~~
 5. Experiments on 2x T4: scaling, AllReduce bandwidth, detector accuracy, checkpoint interval vs. Young/Daly

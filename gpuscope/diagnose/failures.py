@@ -77,7 +77,7 @@ def _final_state(log: RankLog, attempt: int) -> dict | None:
         "step": step,
         "phase": phase,
         "stuck": _stuck_for(trail),
-        "last_ts": max(times or [log.in_attempt(log.meta, attempt)[0]["ts"]]),
+        "last_ts": max(times or [m["ts"] for m in log.meta if m["restart_count"] == attempt]),
         "progress": step if step is not None else (steps[-1]["step"] + 1 if steps else 0),
         "last_logged_step": steps[-1]["step"] if steps else None,
     }

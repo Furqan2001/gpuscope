@@ -96,6 +96,9 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("diagnose", help="detect stragglers, throttling, crashes and hangs")
     p.add_argument("log_dir")
     p.add_argument("--json", action="store_true", help="machine-readable findings")
+    p = sub.add_parser("report", help="self-contained HTML report: findings, timeline, GPU counters")
+    p.add_argument("log_dir")
+    p.add_argument("-o", "--out", help="output file (default: <log_dir>/report.html)")
     args = parser.parse_args(argv)
     if args.command == "summarize":
         summarize(args.log_dir, args.warmup)
@@ -107,6 +110,10 @@ def main(argv: list[str] | None = None) -> None:
             print(json.dumps([f.to_dict() for f in findings], indent=2))
         else:
             print(render(findings, args.log_dir), end="")
+    elif args.command == "report":
+        from .report import write_report
+
+        print(f"wrote {write_report(args.log_dir, args.out)}")
 
 
 if __name__ == "__main__":

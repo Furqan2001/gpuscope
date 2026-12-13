@@ -18,9 +18,11 @@ test:
 	pytest -q
 
 demo:
+	rm -rf $(RUN)
 	$(TORCHRUN) examples/train_gpt.py --model $(MODEL) --steps $(STEPS) --log-dir $(RUN)
 	gpuscope summarize $(RUN)
 	gpuscope diagnose $(RUN)
+	gpuscope report $(RUN)
 
 # Kill rank 1 at step 35; torchrun restarts and training resumes from step 30.
 demo-crash:
@@ -29,6 +31,7 @@ demo-crash:
 		examples/train_gpt.py --model $(MODEL) --steps 60 --ckpt-every 10 --log-dir $(RUN)-crash
 	gpuscope summarize $(RUN)-crash
 	gpuscope diagnose $(RUN)-crash
+	gpuscope report $(RUN)-crash
 
 # Randomized fault injection, then score diagnosis against ground truth.
 campaign:

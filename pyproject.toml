@@ -21,5 +21,8 @@ gpuscope = "gpuscope.cli:main"
 [tool.setuptools.packages.find]
 include = ["gpuscope*"]
 
+[tool.setuptools.package-data]
+"gpuscope.report" = ["template.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

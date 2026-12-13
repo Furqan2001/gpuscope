@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPUScope run report</title>
+<style>
+:root {
+  color-scheme: light;
+  --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e; --muted: #898781;
+  --grid: #e1e0d9; --axis: #c3c2b7; --border: rgba(11,11,11,0.10); --band: rgba(11,11,11,0.05);
+  --s1: #2a78d6; --s2: #eb6834; --s3: #1baf7a; --s4: #eda100; --s5: #e87ba4; --s6: #008300; --s7: #4a3aa7; --s8: #e34948;
+  --other: #b5b3ab;
+  --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b; --info: #898781;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --page: #0d0d0d; --surface: #1a1a19; --ink: #ffffff; --ink-2: #c3c2b7; --muted: #898781;
+    --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10); --band: rgba(255,255,255,0.06);
+    --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #008300; --s7: #9085e9; --s8: #e66767;
+    --other: #5c5b57;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0d0d0d; --surface: #1a1a19; --ink: #ffffff; --ink-2: #c3c2b7; --muted: #898781;
+  --grid: #2c2c2a; --axis: #383835; --border: rgba(255,255,255,0.10); --band: rgba(255,255,255,0.06);
+  --s1: #3987e5; --s2: #d95926; --s3: #199e70; --s4: #c98500; --s5: #d55181; --s6: #008300; --s7: #9085e9; --s8: #e66767;
+  --other: #5c5b57;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--page); color: var(--ink);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+main { max-width: 1120px; margin: 0 auto; padding: 32px 16px 64px; }
+header h1 { font-size: 22px; font-weight: 600; margin: 0; }
+header .path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; color: var(--ink-2); word-break: break-all; }
+header .meta { color: var(--muted); font-size: 13px; margin-top: 2px; }
+h2 { font-size: 16px; font-weight: 600; margin: 40px 0 4px; }
+.lede { color: var(--ink-2); margin: 0 0 14px; max-width: 70ch; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-top: 20px; }
+.tile { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+.tile .label { color: var(--ink-2); font-size: 13px; }
+.tile .value { font-size: 24px; font-weight: 600; margin-top: 2px; }
+.tile .sub { color: var(--muted); font-size: 12px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 12px; }
+.finding .head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.finding .title { font-weight: 600; font-size: 15px; }
+.finding .where { color: var(--muted); font-size: 13px; }
+.finding ul { margin: 8px 0 0; padding-left: 20px; color: var(--ink-2); }
+.finding li { margin: 2px 0; }
+.finding .cause { color: var(--ink-2); font-size: 13px; margin-top: 4px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; letter-spacing: 0.02em;
+        padding: 1px 8px 1px 4px; border-radius: 999px; border: 1px solid var(--border); color: var(--ink); }
+.chip .icon { width: 16px; height: 16px; border-radius: 50%; display: inline-grid; place-items: center;
+              font-size: 11px; line-height: 1; color: #fff; }
+.healthy { display: flex; gap: 10px; align-items: center; }
+.chart-card h3 { font-size: 14px; font-weight: 600; margin: 0; }
+.chart-card .sub { color: var(--ink-2); font-size: 13px; margin: 2px 0 8px; }
+.chart { position: relative; width: 100%; outline: none; }
+.chart:focus-visible { box-shadow: 0 0 0 2px var(--s1); border-radius: 4px; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--ink-2); margin: 0 0 10px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend .key-line { width: 14px; height: 2px; border-radius: 1px; }
+.legend .key-rect { width: 10px; height: 10px; border-radius: 2px; }
+details { margin-top: 8px; }
+summary { cursor: pointer; color: var(--ink-2); font-size: 13px; }
+.table-wrap { max-height: 320px; overflow: auto; margin-top: 8px; border: 1px solid var(--border); border-radius: 6px; }
+table { border-collapse: collapse; width: 100%; font-size: 12px; font-variant-numeric: tabular-nums; }
+th, td { padding: 4px 10px; text-align: right; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+th { position: sticky; top: 0; background: var(--surface); color: var(--ink-2); font-weight: 600; }
+th:first-child, td:first-child { text-align: left; }
+.tooltip { position: fixed; pointer-events: none; z-index: 10; background: var(--surface); color: var(--ink);
+           border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px;
+           box-shadow: 0 4px 16px rgba(0,0,0,0.12); min-width: 140px; display: none; }
+.tooltip .tt-head { color: var(--muted); margin-bottom: 4px; }
+.tooltip .tt-row { display: flex; align-items: center; gap: 8px; }
+.tooltip .tt-row b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tooltip .tt-row .name { color: var(--ink-2); }
+.tooltip .key { width: 12px; height: 2px; border-radius: 1px; flex: none; }
+.axis text, .lbl { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.band-label { fill: var(--ink-2); font-size: 11px; }
+.empty { color: var(--muted); font-size: 13px; }
+footer { color: var(--muted); font-size: 12px; margin-top: 48px; }
+.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.section-head h2 { margin-bottom: 4px; }
+button { font: inherit; font-size: 13px; color: var(--ink); background: var(--surface); border: 1px solid var(--border);
+         border-radius: 6px; padding: 3px 10px; cursor: pointer; }
+button:hover { background: var(--band); }
+.chart { touch-action: pan-y; cursor: crosshair; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>GPUScope run report</h1>
+    <div class="path" id="path"></div>
+    <div class="meta" id="meta"></div>
+  </header>
+  <div class="tiles" id="tiles"></div>
+
+  <h2>Findings</h2>
+  <p class="lede">What <code>gpuscope diagnose</code> concluded from the telemetry alone. Shaded regions in the charts below mark where each finding applies.</p>
+  <div id="findings"></div>
+
+  <div class="section-head">
+    <h2>Timeline</h2>
+    <button id="zoom-reset" type="button" hidden>Reset zoom</button>
+  </div>
+  <p class="lede">All charts share one time axis, in seconds since the run started. Drag across any chart to zoom them all; hover, or focus a chart and use the arrow keys, to read values.</p>
+  <div id="timeline"></div>
+
+  <h2>Where each step's time goes</h2>
+  <p class="lede" id="phase-lede"></p>
+  <div id="phases"></div>
+
+  <footer id="footer"></footer>
+</main>
+<div class="tooltip" id="tooltip" role="status"></div>
+<script type="application/json" id="data">__GPUSCOPE_DATA__</script>
+<script>
+"use strict";
+const D = JSON.parse(document.getElementById("data").textContent);
+const SVG = "http://www.w3.org/2000/svg";
+const PHASES = ["data", "prep", "forward", "backward", "optimizer", "other"];
+const PHASE_NOTE = {
+  data: "waiting for the next batch", prep: "host-to-device copy", forward: "forward pass",
+  backward: "backward pass + waiting at the gradient all-reduce", optimizer: "optimizer step", other: "rest of the loop",
+};
+const SEVERITY = {
+  critical: { label: "Critical", icon: "!", color: "var(--critical)" },
+  warning: { label: "Warning", icon: "!", color: "var(--warning)" },
+  info: { label: "Info", icon: "i", color: "var(--info)" },
+};
+const OUTCOME = {
+  "finished": { icon: "✓", color: "var(--good)", text: "finished cleanly" },
+  "SIGTERM": { icon: "■", color: "var(--muted)", text: "stopped by torchrun (SIGTERM)" },
+  "exception": { icon: "!", color: "var(--critical)", text: "raised an exception" },
+  "no exit record": { icon: "✕", color: "var(--critical)", text: "no exit record (killed or aborted)" },
+};
+
+// ---------- helpers ----------
+function el(tag, attrs = {}, parent) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "text") node.textContent = v; else if (k === "class") node.className = v; else node.setAttribute(k, v);
+  }
+  if (parent) parent.appendChild(node);
+  return node;
+}
+function sv(tag, attrs = {}, parent) {
+  const node = document.createElementNS(SVG, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "text") node.textContent = v; else node.setAttribute(k, v);
+  }
+  if (parent) parent.appendChild(node);
+  return node;
+}
+function fmt(v, digits = 1) {
+  if (v === null || v === undefined || Number.isNaN(v)) return "-";
+  return Math.abs(v) >= 1000 ? Math.round(v).toLocaleString() : v.toFixed(digits);
+}
+function niceTicks(lo, hi, count) {
+  if (hi <= lo) hi = lo + 1;
+  const raw = (hi - lo) / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  const ticks = [];
+  for (let v = Math.ceil(lo / step) * step; v <= hi + step * 1e-9; v += step) ticks.push(+v.toFixed(10));
+  return { ticks, lo: Math.floor(lo / step) * step, hi: Math.ceil(hi / step) * step };
+}
+function bisect(points, t) {
+  let lo = 0, hi = points.length - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (points[mid][0] < t) lo = mid + 1; else hi = mid; }
+  if (lo > 0 && Math.abs(points[lo - 1][0] - t) < Math.abs(points[lo][0] - t)) lo -= 1;
+  return lo;
+}
+const tooltip = document.getElementById("tooltip");
+function showTooltip(x, y, build) {
+  tooltip.replaceChildren();
+  build(tooltip);
+  tooltip.style.display = "block";
+  const w = tooltip.offsetWidth, h = tooltip.offsetHeight;
+  tooltip.style.left = Math.min(Math.max(8, x + 14), window.innerWidth - w - 8) + "px";
+  tooltip.style.top = Math.min(Math.max(8, y - h - 12), window.innerHeight - h - 8) + "px";
+}
+function hideTooltip() { tooltip.style.display = "none"; }
+function ttRow(parent, color, value, name) {
+  const row = el("div", { class: "tt-row" }, parent);
+  if (color) { const k = el("span", { class: "key" }, row); k.style.background = color; }
+  el("b", { text: value }, row);
+  el("span", { class: "name", text: name }, row);
+}
+function table(parent, headers, rows, note) {
+  const details = el("details", {}, parent);
+  el("summary", { text: "Table view" + (note ? " (" + note + ")" : "") }, details);
+  const wrap = el("div", { class: "table-wrap" }, details);
+  const t = el("table", {}, wrap);
+  const tr = el("tr", {}, el("thead", {}, t));
+  headers.forEach(h => el("th", { text: h }, tr));
+  const body = el("tbody", {}, t);
+  rows.forEach(r => { const row = el("tr", {}, body); r.forEach(c => el("td", { text: c }, row)); });
+}
+function sample(rows, n) {
+  if (rows.length <= n) return { rows, note: null };
+  const every = Math.ceil(rows.length / n);
+  return { rows: rows.filter((_, i) => i % every === 0), note: "every " + every + "th point" };
+}
+
+// ---------- ranks and colors: fixed per rank, never by order ----------
+// Up to 8 ranks each get a slot. Past 8, only ranks named in findings (at most 7)
+// get one, and the rest fold into a single gray "other ranks" series.
+const ranks = D.ranks.map(String);
+const named = new Set(D.findings.filter(f => f.rank !== null && f.severity !== "info").map(f => String(f.rank)));
+const focus = ranks.length <= 8 ? ranks : ranks.filter(r => named.has(r)).slice(0, 7);
+const color = {};
+focus.forEach((r, i) => { color[r] = `var(--s${ranks.length > 8 ? i + 1 : (+r % 8) + 1})`; });
+const others = ranks.filter(r => !focus.includes(r));
+
+function rankSeries(perRank, agg) {
+  const series = focus.filter(r => perRank[r] && perRank[r].length)
+    .map(r => ({ name: "rank " + r, color: color[r], points: perRank[r] }));
+  if (others.length) {
+    // Ranks sample at slightly different times: bin by the series' own spacing.
+    const ref = perRank[others[0]] || [];
+    const width = Math.max(1e-3, medianOf(ref.slice(1).map((p, i) => p[0] - ref[i][0]).concat([1e-3])));
+    const bins = new Map();
+    for (const r of others) for (const p of perRank[r] || []) {
+      const key = Math.round(p[0] / width);
+      if (!bins.has(key)) bins.set(key, { t: [], v: [], step: p[2], attempt: p[3] });
+      const b = bins.get(key); b.t.push(p[0]); b.v.push(p[1]);
+    }
+    const points = [...bins.values()].map(b => [medianOf(b.t), agg(b.v), b.step, b.attempt])
+      .sort((a, b) => a[0] - b[0]).map(p => (p[2] === undefined ? p.slice(0, 2) : p));
+    series.push({ name: `other ${others.length} ranks (${agg === maxOf ? "max" : "median"})`, color: "var(--other)", points });
+  }
+  return series;
+}
+const medianOf = vs => { const s = [...vs].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+const maxOf = vs => Math.max(...vs);
+
+// ---------- shared time axis, zoomable by dragging across any chart ----------
+const X_END = Math.max(D.end, 1);
+const MARGIN = { left: 56, right: 16, top: 20, bottom: 28 };
+const view = { t0: 0, t1: X_END };
+const redraws = [];
+function setView(t0, t1) {
+  view.t0 = Math.max(0, t0); view.t1 = Math.min(X_END, t1);
+  const full = view.t0 === 0 && view.t1 === X_END;
+  document.getElementById("zoom-reset").hidden = full;
+  // Keep the zoom in the URL so a view can be shared or bookmarked.
+  try { history.replaceState(null, "", full ? location.pathname : `#t=${fmt(view.t0)}-${fmt(view.t1)}`); } catch (e) {}
+  redraws.forEach(f => f());
+}
+function scaleX(width) {
+  const span = view.t1 - view.t0;
+  const x = t => MARGIN.left + ((t - view.t0) / span) * (width - MARGIN.left - MARGIN.right);
+  x.invert = px => view.t0 + ((px - MARGIN.left) / (width - MARGIN.left - MARGIN.right)) * span;
+  return x;
+}
+let clipCount = 0;
+function plotClip(svg, width, top, bottom) {
+  const id = "clip" + (++clipCount);
+  const cp = sv("clipPath", { id }, sv("defs", {}, svg));
+  // A little slack on the right so end markers (exit icons) are not cut in half.
+  sv("rect", { x: MARGIN.left, y: top - 30, width: width - MARGIN.left - MARGIN.right + 10, height: bottom - top + 30 }, cp);
+  return sv("g", { "clip-path": `url(#${id})` }, svg);
+}
+function brush(box, svg, x, top, bottom) {
+  let start = null, rect = null;
+  box.onpointerdown = e => {
+    if (e.button !== 0) return;
+    const r = svg.getBoundingClientRect();
+    start = (e.clientX - r.left) * (svg.viewBox.baseVal.width / r.width);
+    rect = sv("rect", { x: start, y: top, width: 0, height: bottom - top, fill: "var(--s1)", opacity: 0.12 }, svg);
+    box.setPointerCapture(e.pointerId);
+  };
+  box.onpointerup = e => {
+    if (start === null) return;
+    const r = svg.getBoundingClientRect();
+    const end = (e.clientX - r.left) * (svg.viewBox.baseVal.width / r.width);
+    rect.remove(); rect = null;
+    if (Math.abs(end - start) > 8) setView(x.invert(Math.min(start, end)), x.invert(Math.max(start, end)));
+    start = null;
+  };
+  return e => {
+    if (start === null || !rect) return false;
+    const r = svg.getBoundingClientRect();
+    const now = (e.clientX - r.left) * (svg.viewBox.baseVal.width / r.width);
+    rect.setAttribute("x", Math.min(start, now)); rect.setAttribute("width", Math.abs(now - start));
+    return true;
+  };
+}
+const bands = D.findings.filter(f => f.span && f.severity !== "info").map(f => ({
+  t0: f.span[0], t1: f.span[1], label: f.title,
+}));
+
+function timeAxis(svg, x, width, height) {
+  const g = sv("g", { class: "axis" }, svg);
+  const { ticks } = niceTicks(view.t0, view.t1, Math.max(2, Math.floor((width - MARGIN.left - MARGIN.right) / 90)));
+  sv("line", { x1: MARGIN.left, x2: width - MARGIN.right, y1: height - MARGIN.bottom, y2: height - MARGIN.bottom,
+               stroke: "var(--axis)", "stroke-width": 1 }, g);
+  ticks.filter(t => t >= view.t0 && t <= view.t1).forEach(t => {
+    sv("text", { x: x(t), y: height - MARGIN.bottom + 16, "text-anchor": "middle", text: t + " s" }, g);
+  });
+}
+function decorations(svg, x, top, bottom) {
+  for (const b of bands) {
+    const x0 = x(b.t0), x1 = Math.max(x(b.t1), x0 + 2);
+    sv("rect", { x: x0, y: top, width: x1 - x0, height: bottom - top, fill: "var(--band)" }, svg);
+  }
+  for (const r of D.restarts) {
+    sv("line", { x1: x(r.t), x2: x(r.t), y1: top, y2: bottom, stroke: "var(--axis)", "stroke-width": 1 }, svg);
+  }
+}
+function decorationLabels(svg, x, top, width) {
+  let lastEnd = -Infinity;
+  const items = [
+    ...bands.map(b => ({ t: b.t0, text: b.label })),
+    ...D.restarts.map(r => ({ t: r.t, text: "attempt " + r.attempt })),
+  ].sort((a, b) => a.t - b.t);
+  for (const it of items) {
+    const px = Math.max(x(it.t), MARGIN.left) + 4, w = it.text.length * 6;
+    if (it.t > view.t1 || px < lastEnd || px + w > width) continue;  // skip a label rather than overlap
+    sv("text", { x: px, y: top - 6, class: "band-label", text: it.text }, svg);
+    lastEnd = px + w + 8;
+  }
+}
+
+// ---------- line chart with crosshair ----------
+function lineChart(parent, { title, sub, series, unit, digits = 1, zero = true, height = 190, tableNote }) {
+  const card = el("div", { class: "card chart-card" }, parent);
+  el("h3", { text: title }, card);
+  if (sub) el("div", { class: "sub", text: sub }, card);
+  if (series.length > 1) {
+    const lg = el("div", { class: "legend" }, card);
+    series.forEach(s => { const sp = el("span", {}, lg); el("span", { class: "key-line" }, sp).style.background = s.color; sp.append(s.name); });
+  }
+  const box = el("div", { class: "chart", tabindex: "0", role: "img", "aria-label": title + " over time" }, card);
+  function draw() {
+    const all = series.flatMap(s => s.points.filter(p => p[0] >= view.t0 && p[0] <= view.t1).map(p => p[1]));
+    if (!all.length) all.push(0, 1);
+    let lo = zero ? 0 : Math.min(...all), hi = Math.max(...all);
+    // Pad by at least 5% of the value so a flat line still gets distinct tick labels.
+    if (!zero) { const pad = Math.max((hi - lo) * 0.1, Math.abs(hi) * 0.05, 1); lo -= pad; hi += pad; }
+    const yt = niceTicks(lo, hi, 4);
+    const width = box.clientWidth || 800;
+    box.replaceChildren();
+    const svg = sv("svg", { viewBox: `0 0 ${width} ${height}`, height }, box);
+    const x = scaleX(width);
+    const y = v => height - MARGIN.bottom - ((v - yt.lo) / (yt.hi - yt.lo)) * (height - MARGIN.top - MARGIN.bottom);
+    const g = sv("g", { class: "axis" }, svg);
+    yt.ticks.forEach(v => {
+      sv("line", { x1: MARGIN.left, x2: width - MARGIN.right, y1: y(v), y2: y(v), stroke: "var(--grid)", "stroke-width": 1 }, g);
+      sv("text", { x: MARGIN.left - 8, y: y(v) + 4, "text-anchor": "end", text: fmt(v, v % 1 ? 1 : 0) }, g);
+    });
+    sv("text", { x: MARGIN.left - 8, y: MARGIN.top - 8, "text-anchor": "end", text: unit }, g);
+    const plot = plotClip(svg, width, MARGIN.top, height - MARGIN.bottom);
+    decorations(plot, x, MARGIN.top, height - MARGIN.bottom);
+    decorationLabels(svg, x, MARGIN.top, width);
+    timeAxis(svg, x, width, height);
+    for (const s of series) {
+      let d = "", prev = null;
+      const gap = Math.max(2, 5 * medianOf(s.points.slice(1).map((p, i) => p[0] - s.points[i][0]).concat([0.1])));
+      for (const p of s.points) {
+        const brk = !prev || p[0] - prev[0] > gap || (p[3] !== undefined && p[3] !== prev[3]);
+        d += (brk ? "M" : "L") + x(p[0]).toFixed(1) + "," + y(p[1]).toFixed(1);
+        prev = p;
+      }
+      sv("path", { d, fill: "none", stroke: s.color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, plot);
+    }
+    const cross = sv("line", { y1: MARGIN.top, y2: height - MARGIN.bottom, stroke: "var(--muted)", "stroke-width": 1, visibility: "hidden" }, svg);
+    const dots = series.map(s => sv("circle", { r: 4, fill: s.color, stroke: "var(--surface)", "stroke-width": 2, visibility: "hidden" }, svg));
+    const ref = series.reduce((a, s) => (s.points.length > a.points.length ? s : a), series[0]);
+    let index = null;
+
+    function at(t, clientX, clientY) {
+      cross.setAttribute("x1", x(t)); cross.setAttribute("x2", x(t)); cross.setAttribute("visibility", "visible");
+      const hits = series.map((s, i) => {
+        const p = s.points[bisect(s.points, t)];
+        const near = Math.abs(p[0] - t) <= Math.max(1.5, (view.t1 - view.t0) / 200);
+        dots[i].setAttribute("visibility", near ? "visible" : "hidden");
+        if (near) { dots[i].setAttribute("cx", x(p[0])); dots[i].setAttribute("cy", y(p[1])); }
+        return near ? { s, p } : null;
+      }).filter(Boolean);
+      showTooltip(clientX, clientY, tt => {
+        const p = hits.length ? hits[0].p : null;
+        el("div", { class: "tt-head", text: `t = ${fmt(t)} s` + (p && p[2] !== undefined ? ` · step ${p[2]}, attempt ${p[3]}` : "") }, tt);
+        if (!hits.length) el("div", { class: "tt-row name", text: "no data here" }, tt);
+        hits.forEach(h => ttRow(tt, h.s.color, fmt(h.p[1], digits) + " " + unit, h.s.name));
+      });
+    }
+    const dragging = brush(box, svg, x, MARGIN.top, height - MARGIN.bottom);
+    box.onpointermove = e => {
+      if (dragging(e)) { hideTooltip(); return; }
+      const r = svg.getBoundingClientRect();
+      const t = x.invert((e.clientX - r.left) * (width / r.width));
+      if (t < view.t0 || t > view.t1) { box.onpointerleave(); return; }
+      at(t, e.clientX, e.clientY);
+    };
+    box.onpointerleave = () => { cross.setAttribute("visibility", "hidden"); dots.forEach(d => d.setAttribute("visibility", "hidden")); hideTooltip(); };
+    box.onblur = box.onpointerleave;
+    box.onkeydown = e => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      if (index === null) index = Math.max(0, bisect(ref.points, view.t0));
+      else index = Math.min(ref.points.length - 1, Math.max(0, index + (e.key === "ArrowRight" ? 1 : -1)));
+      const t = ref.points[index][0], r = svg.getBoundingClientRect();
+      at(t, r.left + x(t) * r.width / width, r.top + MARGIN.top + 20);
+    };
+  }
+  new ResizeObserver(draw).observe(box);
+  redraws.push(draw);
+
+  const times = [...new Set(series.flatMap(s => s.points.map(p => p[0])))].sort((a, b) => a - b);
+  const lookup = series.map(s => new Map(s.points.map(p => [p[0], p])));
+  const rows = times.map(t => {
+    const first = lookup.map(m => m.get(t)).find(Boolean);
+    return [fmt(t), ...(first && first[2] !== undefined ? [first[2], first[3]] : []),
+            ...lookup.map(m => (m.has(t) ? fmt(m.get(t)[1], digits) : ""))];
+  });
+  const hasStep = series[0] && series[0].points[0] && series[0].points[0][2] !== undefined;
+  const sampled = sample(rows, 400);
+  table(card, ["t (s)", ...(hasStep ? ["step", "attempt"] : []), ...series.map(s => s.name + " (" + unit + ")")],
+        sampled.rows, tableNote || sampled.note);
+}
+
+// ---------- lifecycle swimlanes ----------
+function lifecycleChart(parent) {
+  const card = el("div", { class: "card chart-card" }, parent);
+  el("h3", { text: "Rank lifetimes" }, card);
+  el("div", { class: "sub", text: "Each bar is one launch attempt of a rank, ending in how it exited. Ticks mark checkpoint saves." }, card);
+  const lg = el("div", { class: "legend" }, card);
+  const seen = new Set(Object.values(D.lifecycle).flat().map(a => a.outcome));
+  Object.entries(OUTCOME).filter(([k]) => seen.has(k)).forEach(([, o]) => {
+    const sp = el("span", {}, lg);
+    const ic = el("span", { class: "icon", text: o.icon }, el("span", { class: "chip" }, sp));
+    ic.style.background = o.color; ic.parentNode.append(o.text);
+  });
+  const box = el("div", { class: "chart", tabindex: "0", role: "img", "aria-label": "Rank lifetimes" }, card);
+  // Past 16 ranks, keep a lane for each rank that matters (named in a finding, or
+  // exiting differently from the rest of its attempt) and fold the others into one.
+  const usual = {};
+  for (const lanes of Object.values(D.lifecycle)) for (const a of lanes) {
+    usual[a.attempt] = usual[a.attempt] || {};
+    usual[a.attempt][a.outcome] = (usual[a.attempt][a.outcome] || 0) + 1;
+  }
+  const majority = a => Object.entries(usual[a]).sort((x, y) => y[1] - x[1])[0][0];
+  const unusual = r => (D.lifecycle[r] || []).some(a => a.outcome !== majority(a.attempt));
+  const shown = ranks.length <= 16 ? ranks : ranks.filter(r => named.has(r) || unusual(r));
+  const folded = ranks.filter(r => !shown.includes(r));
+  const lanes = shown.map(r => ({ label: "rank " + r, rank: r, attempts: D.lifecycle[r] || [] }));
+  if (folded.length) {
+    const byAttempt = {};
+    for (const r of folded) for (const a of D.lifecycle[r] || []) (byAttempt[a.attempt] = byAttempt[a.attempt] || []).push(a);
+    lanes.push({
+      label: `other ${folded.length}`, rank: null,
+      attempts: Object.entries(byAttempt).map(([attempt, as]) => ({
+        attempt: +attempt, start: Math.min(...as.map(a => a.start)), end: Math.max(...as.map(a => a.end)),
+        outcome: majority(attempt), steps: null, error: null, ranks: as.length,
+      })),
+    });
+  }
+  const lane = 24, ckRow = D.checkpoints.length ? 16 : 0;
+  const height = MARGIN.top + ckRow + lanes.length * lane + MARGIN.bottom;
+
+  function draw() {
+    const width = box.clientWidth || 800;
+    box.replaceChildren();
+    const svg = sv("svg", { viewBox: `0 0 ${width} ${height}`, height }, box);
+    const x = scaleX(width);
+    const top = MARGIN.top, bottom = height - MARGIN.bottom;
+    const plot = plotClip(svg, width, top, bottom);
+    decorations(plot, x, top, bottom);
+    decorationLabels(svg, x, top, width);
+    timeAxis(svg, x, width, height);
+    if (ckRow) {
+      sv("text", { x: MARGIN.left - 8, y: top + 11, "text-anchor": "end", class: "lbl", text: "ckpt" }, svg);
+      D.checkpoints.forEach(t => sv("line", { x1: x(t), x2: x(t), y1: top + 3, y2: top + 13, stroke: "var(--ink-2)", "stroke-width": 1.5 }, plot));
+    }
+    const dragging = brush(box, svg, x, top, bottom);
+    lanes.forEach((ln, i) => {
+      const r = ln.rank;
+      const cy = top + ckRow + i * lane + lane / 2;
+      sv("text", { x: MARGIN.left - 8, y: cy + 4, "text-anchor": "end", class: "lbl", text: ln.label }, svg);
+      for (const a of ln.attempts) {
+        const x0 = x(a.start), x1 = Math.max(x(a.end), x0 + 4);
+        const bar = sv("rect", { x: x0, y: cy - 5, width: x1 - x0, height: 10, rx: 4, fill: color[r] || "var(--other)" },plot);
+        const o = OUTCOME[a.outcome];
+        sv("circle", { cx: x1, cy, r: 7, fill: o.color, stroke: "var(--surface)", "stroke-width": 2 },plot);
+        sv("text", { x: x1, y: cy + 3.5, "text-anchor": "middle", fill: "#fff", "font-size": 10, "font-weight": 700, text: o.icon },plot);
+        const hit = sv("rect", { x: x0 - 4, y: cy - lane / 2, width: x1 - x0 + 12, height: lane, fill: "transparent" },plot);
+        hit.onpointermove = e => {
+          if (dragging(e)) return;
+          bar.setAttribute("opacity", 0.8);
+          showTooltip(e.clientX, e.clientY, tt => {
+            el("div", { class: "tt-head", text: r === null ? `${a.ranks} other ranks, attempt ${a.attempt}` : `rank ${r}, attempt ${a.attempt}` }, tt);
+            ttRow(tt, null, `${fmt(a.start)}–${fmt(a.end)} s`, a.steps ? `steps ${a.steps[0]}–${a.steps[1]}` : "no steps");
+            ttRow(tt, null, a.outcome, a.error ? a.error.slice(0, 80) : o.text);
+          });
+        };
+        hit.onpointerleave = () => { bar.removeAttribute("opacity"); hideTooltip(); };
+      }
+    });
+  }
+  new ResizeObserver(draw).observe(box);
+  redraws.push(draw);
+  table(card, ["rank", "attempt", "start (s)", "end (s)", "steps", "exit"],
+        ranks.flatMap(r => (D.lifecycle[r] || []).map(a => [r, a.attempt, fmt(a.start), fmt(a.end),
+          a.steps ? `${a.steps[0]}-${a.steps[1]}` : "-", a.error ? `${a.outcome}: ${a.error}` : a.outcome])));
+}
+
+// ---------- phase breakdown ----------
+function phaseChart(parent) {
+  const card = el("div", { class: "card chart-card" }, parent);
+  const lg = el("div", { class: "legend" }, card);
+  PHASES.forEach((p, i) => { const sp = el("span", {}, lg); el("span", { class: "key-rect" }, sp).style.background = `var(--s${i + 1})`; sp.append(p); });
+  const box = el("div", { class: "chart", role: "img", "aria-label": "Median time per phase for each rank" }, card);
+  const rows = ranks.filter(r => D.phases[r]);
+  const lane = 30, height = MARGIN.top + rows.length * lane + MARGIN.bottom;
+  const total = r => PHASES.reduce((s, p) => s + D.phases[r][p], 0);
+  const maxTotal = Math.max(...rows.map(total));
+  const xt = niceTicks(0, maxTotal, 5);
+
+  function draw() {
+    const width = box.clientWidth || 800;
+    box.replaceChildren();
+    const svg = sv("svg", { viewBox: `0 0 ${width} ${height}`, height }, box);
+    const right = width - MARGIN.right - 64;  // room for the total label
+    const x = v => MARGIN.left + (v / xt.hi) * (right - MARGIN.left);
+    const g = sv("g", { class: "axis" }, svg);
+    xt.ticks.forEach(v => {
+      sv("line", { x1: x(v), x2: x(v), y1: MARGIN.top - 4, y2: height - MARGIN.bottom, stroke: "var(--grid)", "stroke-width": 1 }, g);
+      sv("text", { x: x(v), y: height - MARGIN.bottom + 16, "text-anchor": "middle", text: fmt(v, 0) + " ms" }, g);
+    });
+    rows.forEach((r, i) => {
+      const cy = MARGIN.top + i * lane + lane / 2;
+      sv("text", { x: MARGIN.left - 8, y: cy + 4, "text-anchor": "end", class: "lbl", text: "rank " + r }, svg);
+      let acc = 0;
+      const visible = PHASES.filter(p => x(D.phases[r][p]) - x(0) >= 1);
+      PHASES.forEach((p, pi) => {
+        const v = D.phases[r][p];
+        if (!visible.includes(p)) { acc += v; return; }
+        const last = p === visible[visible.length - 1];
+        const x0 = x(acc), w = Math.max(1, x(acc + v) - x0 - (last ? 0 : 2));
+        acc += v;
+        // 4px rounded data end on the last segment only; square at the baseline.
+        const seg = last
+          ? sv("path", { d: `M${x0},${cy - 8}h${Math.max(0, w - 4)}a4,4 0 0 1 4,4v8a4,4 0 0 1 -4,4h${-Math.max(0, w - 4)}z`, fill: `var(--s${pi + 1})` }, svg)
+          : sv("rect", { x: x0, y: cy - 8, width: w, height: 16, fill: `var(--s${pi + 1})` }, svg);
+        const hit = sv("rect", { x: x0 - 1, y: cy - lane / 2, width: w + 2, height: lane, fill: "transparent" }, svg);
+        hit.onpointermove = e => {
+          seg.setAttribute("opacity", 0.8);
+          showTooltip(e.clientX, e.clientY, tt => {
+            el("div", { class: "tt-head", text: "rank " + r }, tt);
+            ttRow(tt, `var(--s${pi + 1})`, fmt(v, 1) + " ms", `${p} (${Math.round(100 * v / total(r))}%)`);
+            el("div", { class: "tt-row name", text: PHASE_NOTE[p] }, tt);
+          });
+        };
+        hit.onpointerleave = () => { seg.removeAttribute("opacity"); hideTooltip(); };
+      });
+      sv("text", { x: x(total(r)) + 8, y: cy + 4, class: "lbl", text: fmt(total(r), 1) + " ms" }, svg);
+    });
+  }
+  new ResizeObserver(draw).observe(box);
+  table(card, ["rank", ...PHASES.map(p => p + " (ms)"), "total (ms)"],
+        rows.map(r => [r, ...PHASES.map(p => fmt(D.phases[r][p], 1)), fmt(total(r), 1)]));
+}
+
+// ---------- page ----------
+document.getElementById("path").textContent = D.log_dir;
+document.getElementById("meta").textContent =
+  `timing: ${D.clock === "gpu" ? "GPU stream (CUDA events)" : "CPU wall clock"}` +
+  (D.summary.hostnames.length ? ` · host${D.summary.hostnames.length > 1 ? "s" : ""}: ${D.summary.hostnames.join(", ")}` : "") +
+  ` · generated ${D.generated}`;
+
+const tiles = document.getElementById("tiles");
+function tile(label, value, sub) {
+  const t = el("div", { class: "tile" }, tiles);
+  el("div", { class: "label", text: label }, t);
+  el("div", { class: "value", text: value }, t);
+  if (sub) el("div", { class: "sub", text: sub }, t);
+}
+const S = D.summary;
+tile("Ranks", String(S.ranks));
+tile("Launch attempts", String(S.attempts), S.attempts > 1 ? `${S.attempts - 1} restart${S.attempts > 2 ? "s" : ""}` : "no restarts");
+tile("Steps", S.steps.toLocaleString());
+tile("Median step", S.median_step_ms === null ? "-" : fmt(S.median_step_ms) + " ms");
+tile("Findings", String(S.findings.critical + S.findings.warning),
+     `${S.findings.critical} critical · ${S.findings.warning} warning · ${S.findings.info} info`);
+
+const findingsBox = document.getElementById("findings");
+if (!D.findings.some(f => f.severity !== "info")) {
+  const c = el("div", { class: "card healthy" }, findingsBox);
+  const chip = el("span", { class: "chip" }, c);
+  const ic = el("span", { class: "icon", text: "✓" }, chip); ic.style.background = "var(--good)"; chip.append("Healthy");
+  el("span", { text: "No problems found." }, c);
+}
+for (const f of D.findings) {
+  const c = el("div", { class: "card finding" }, findingsBox);
+  const head = el("div", { class: "head" }, c);
+  const sev = SEVERITY[f.severity];
+  const chip = el("span", { class: "chip" }, head);
+  const ic = el("span", { class: "icon", text: sev.icon }, chip); ic.style.background = sev.color; chip.append(sev.label);
+  el("span", { class: "title", text: f.title }, head);
+  const where = [];
+  if (f.steps) where.push(f.steps[0] === f.steps[1] ? `step ${f.steps[0]}` : `steps ${f.steps[0]}–${f.steps[1]}`);
+  if (D.summary.attempts > 1 && f.attempt !== null) where.push(`attempt ${f.attempt}`);
+  if (where.length) el("span", { class: "where", text: where.join(", ") }, head);
+  if (f.cause) el("div", { class: "cause", text: "cause: " + f.cause }, c);
+  const ul = el("ul", {}, c);
+  f.evidence.forEach(e => el("li", { text: e }, ul));
+}
+
+
+const timeline = document.getElementById("timeline");
+lifecycleChart(timeline);
+if (Object.keys(D.lateness).length) {
+  lineChart(timeline, {
+    title: "Arrival lag at the gradient all-reduce",
+    sub: "How long after the earliest rank each rank reached the all-reduce, per step. A straggler sits high; its peers sit near zero. Warm-up and checkpoint-save steps are left out.",
+    series: rankSeries(D.lateness, maxOf), unit: "ms",
+  });
+}
+if (D.step_time.length) {
+  lineChart(timeline, {
+    title: "Step time", sub: "Median across ranks. Every rank waits for the slowest, so a straggler slows everyone. Warm-up steps of each attempt are left out.",
+    series: [{ name: "step time", color: "var(--s1)", points: D.step_time }], unit: "ms",
+  });
+}
+const GPU = {
+  sm_clock_mhz: { title: "SM clock", sub: "Lower than peers under the same load means throttling: heat, a power cap, or a hardware limit.", unit: "MHz", zero: false, digits: 0 },
+  temp_c: { title: "GPU temperature", unit: "°C", zero: false, digits: 0 },
+  util: { title: "GPU utilization", sub: "Share of time a kernel was running, from NVML.", unit: "%", digits: 0 },
+};
+for (const [metric, cfg] of Object.entries(GPU)) {
+  if (D.gpu[metric]) lineChart(timeline, { ...cfg, series: rankSeries(D.gpu[metric], medianOf) });
+}
+if (!Object.keys(D.gpu).length) el("p", { class: "empty", text: "No GPU counters in this run (CPU run, or nvidia-ml-py not installed)." }, timeline);
+
+document.getElementById("phase-lede").textContent =
+  "Median milliseconds per phase for each rank, " + (D.clock === "gpu" ? "measured on the GPU stream" : "measured on the CPU") +
+  ". Time a rank spends waiting for slower peers at the all-reduce shows up in its backward phase.";
+if (Object.keys(D.phases).length) phaseChart(document.getElementById("phases"));
+document.getElementById("zoom-reset").onclick = () => setView(0, X_END);
+const hashView = /^#t=([\d.]+)-([\d.]+)$/.exec(location.hash);
+if (hashView && +hashView[2] > +hashView[1]) setView(+hashView[1], +hashView[2]);
+document.addEventListener("keydown", e => { if (e.key === "Escape") setView(0, X_END); });
+document.getElementById("footer").textContent = "Generated by gpuscope from the per-rank telemetry logs in this directory.";
+</script>
+</body>
+</html>
