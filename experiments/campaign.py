@@ -13,17 +13,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import random
 import shutil
-import socket
-import subprocess
-import sys
-import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-TORCHRUN = [sys.executable, "-m", "torch.distributed.run"]  # the torchrun script may not sit next to python
+from launch import TRAIN, torchrun
 
 KINDS = ["clean"] * 2 + ["straggler_data"] * 3 + ["straggler_compute"] * 3 + ["crash_kill", "crash_exception", "hang"]
 PRESETS = {  # step times differ ~10x, so delays scale with them
@@ -63,24 +57,13 @@ def scenario(rng: random.Random, steps: int, cfg: dict) -> dict:
 def run(s: dict, out: Path) -> dict:
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir(parents=True)
-    env = {**os.environ, "GPUSCOPE_FAULT": s["fault"]}
-    if sys.platform == "darwin":
-        env["GLOO_SOCKET_IFNAME"] = "lo0"
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    cmd = [
-        *TORCHRUN, "--nnodes=1", f"--nproc_per_node={s['nproc']}", f"--max-restarts={s['max_restarts']}",
-        "--rdzv-backend=c10d", f"--rdzv-endpoint=127.0.0.1:{port}", "--local-addr=127.0.0.1",
-        str(ROOT / "examples" / "train_gpt.py"), "--device", s["device"], "--model", s["model"],
-        "--steps", str(s["steps"]),
-        "--log-dir", str(out), *s["args"],
-    ]
-    start = time.time()
-    result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=600)
-    s = {**s, "returncode": result.returncode, "seconds": round(time.time() - start, 1)}
+    job = torchrun(
+        [TRAIN, "--device", s["device"], "--model", s["model"], "--steps", s["steps"], "--log-dir", out, *s["args"]],
+        s["nproc"], env={"GPUSCOPE_FAULT": s["fault"]}, max_restarts=s["max_restarts"],
+    )
+    s = {**s, "returncode": job.returncode, "seconds": job.seconds}
     (out / "scenario.json").write_text(json.dumps(s, indent=2))
-    (out / "torchrun.log").write_text(result.stderr[-20000:])
+    (out / "torchrun.log").write_text(job.stderr[-20000:])
     return s
 
 
